@@ -37,6 +37,7 @@ function installFixture() {
     frame(t, 'parked', 12080, 0);
     for (let i = 0; i <= 12; i++) frame(t + (i + 1) * 60000, 'driving', 12080 + i * .8, 48);
     frame(t + 14 * 60000, 'parked', 12090.4, 0);
+    frame(t + 15 * 60000, 'parked', 12090.4, 0);
   }
   const methods = { LeapTrip: ['configure','reading','state','start','stop','batch','ack','clear','pendingShortcut','applyShortcut','addListener','removeListener'], LeapVault: ['get','set','remove'],
     CapacitorHttp: ['request'], LeapWidget: ['configure','update','consumeDemo'], App: ['addListener','removeListener','getLaunchUrl','getInfo'],
@@ -46,7 +47,9 @@ function installFixture() {
   const listeners = new Map();
   if (sessionStorage.getItem('android')) {
     window.androidBridge = {};
-    methods.LeapRecorder = ['addListener','removeListener','getDiagnostics','start','stop','setDelay'];
+    methods.LeapVault.push('credentials','rememberVehicles');
+    methods.LeapRecorder = ['addListener','removeListener','getDiagnostics','start','stop','read','stage','batch','ack','clearScope','reconcile','requestRecordingNotifications'];
+    methods.LeapSettings = ['checkBackground','open'];
   }
   const emitNative = (event, payload) => {
     for (const listener of listeners.values()) if (listener.event === event) listener.cb(payload);
@@ -58,12 +61,26 @@ function installFixture() {
     window.shortcutResult = null;
     emitNative('recordingShortcut', {});
   };
-  window.androidTick = km => {
-    window.androidOdometer = km;
+  let androidReport = JSON.parse(sessionStorage.getItem('android-report') ?? 'null');
+  const androidRows = key => JSON.parse(sessionStorage.getItem('journal-' + key) ?? '[]');
+  const androidSave = (key, rows) => sessionStorage.setItem('journal-' + key, JSON.stringify(rows));
+  window.androidTick = (km, notify = true) => {
     emitNative('appStateChange', {isActive:false});
-    emitNative('poll', {scope:sessionStorage.getItem('android-running')});
+    const at = Date.now();
+    androidReport = { queue:sessionStorage.getItem('android-queue'), received:at, delay:6000, t03:false, payload:{data:{vin:vehicle.vin,signalMap:{sts:at,1010:1,1318:km,1319:45}}} };
+    sessionStorage.setItem('android-report', JSON.stringify(androidReport));
+    const key = sessionStorage.getItem('android-queue');
+    androidSave(key,[...androidRows(key),{seq:++seq, row:androidReport}]);
+    if (notify) emitNative('sample', {scope:sessionStorage.getItem('android-running'),report:androidReport});
   };
   window.androidForeground = () => emitNative('appStateChange', {isActive:true});
+  window.androidTimeout = () => {
+    emitNative('appStateChange', {isActive:false});
+    const scope = sessionStorage.getItem('android-running');
+    sessionStorage.removeItem('android-running');
+    sessionStorage.setItem('android-sessions-' + scope, JSON.stringify([{reason:'timeout', stoppedAt:Date.now()}]));
+    emitNative('status', {running:false, reason:'timeout', scope});
+  };
   window.Capacitor = {
     PluginHeaders: Object.entries(methods).map(([name, list]) => ({ name, methods: list.map(name => ({ name, rtype: name === 'addListener' ? 'callback' : 'promise' })) })),
     nativeCallback: (plugin, method, opts, cb) => {
@@ -71,15 +88,30 @@ function installFixture() {
       if (['LeapRecorder','LeapTrip','App'].includes(plugin)) listeners.set(id, { event: opts.eventName, cb });
       return id;
     }, nativePromise: async (plugin, method, opts) => {
+      if (plugin === 'LeapSettings' && method === 'checkBackground') return {
+        sdk:35, brand:'Android', release:'15', notifications:true, timeoutNotifications:false,
+        recording:!!sessionStorage.getItem('android-running'),
+        recordingType:sessionStorage.getItem('android-running') ? sessionStorage.getItem('fixture-fgs-type') ?? 'specialUse' : undefined,
+      };
       if (plugin === 'LeapRecorder') {
         const scope = sessionStorage.getItem('android-running');
-        if (method === 'getDiagnostics') return { running: !!scope && scope === opts.scope,
+        if (method === 'read') return { owned:scope === opts.scope, report:androidReport };
+        if (method === 'batch') {
+          const rows = androidRows(opts.scope);
+          return { cursor:rows.at(-1)?.seq ?? 0, rows:rows.map(r=>r.row) };
+        }
+        if (method === 'stage') androidSave(opts.scope,[...androidRows(opts.scope),...opts.frames.map(frame=>({seq:++seq,row:{frame}}))]);
+        if (method === 'ack') androidSave(opts.scope,androidRows(opts.scope).filter(r=>r.seq > opts.cursor));
+        if (method === 'clearScope') androidSave(opts.scope,[]);
+        if (method === 'getDiagnostics') return { running: !!scope && scope === opts.scope, paused:sessionStorage.getItem('android-paused-' + opts.scope),
           sessions: JSON.parse(sessionStorage.getItem('android-sessions-' + opts.scope) ?? '[]') };
         if (method === 'removeListener') listeners.delete(opts.callbackId);
         if (method === 'start' || method === 'stop') {
           const running = method === 'start', reason = running ? '' : opts?.reason || 'user';
           if (running) {
+            sessionStorage.removeItem('android-paused-' + opts.scope);
             sessionStorage.setItem('android-running', opts.scope);
+            sessionStorage.setItem('android-queue',opts.binding.queue);
             sessionStorage.setItem('android-starts', 1 + Number(sessionStorage.getItem('android-starts')));
           } else {
             sessionStorage.removeItem('android-running');
@@ -90,6 +122,7 @@ function installFixture() {
         return {};
       }
       if (plugin === 'App' && method === 'removeListener') listeners.delete(opts.callbackId);
+      if (plugin === 'LeapVault' && method === 'credentials') return creds;
       if (plugin === 'LeapVault') return method === 'get' && opts.key === 'leapmotor-session' ? { value: JSON.stringify(creds) } : {};
       if (plugin === 'CapacitorHttp') {
         const path = new URL(opts.url).pathname;
@@ -286,20 +319,48 @@ try {
   assert.equal(await b.run("sessionStorage.getItem('android-starts')"), null);
   await selectSource('手机记录');
   await until('document.body.innerText.includes("手机后台记录已启动")');
-  await b.run('androidTick(5101)');
+  const webBeforeNative = await b.run('tripCounts().web["review-c10"]');
+  await b.run('androidTick(5101,false)');
+  await b.reload();
   await until(`import('/src/data/localDatabase.ts').then(async db => (await db.readDataset('cloud-frames:' +
     sessionStorage.getItem('trip-fixture-account') + ':review-c10'))?.some(frame => frame.data.odometer === 5101))`);
+  assert.equal(await b.run('tripCounts().web["review-c10"]'), webBeforeNative);
   await b.run('androidForeground()');
   await selectSource('手机记录');
   await route('/records'); await b.reload();
   await until('!!document.querySelector(".period-summary")');
   assert.equal(await b.run("Number(sessionStorage.getItem('android-starts'))"), 1);
   await route('/background-guide');
+  await until('document.body.innerText.includes("specialUse") && !document.body.innerText.includes("6 小时")');
+  await b.run("sessionStorage.setItem('fixture-fgs-type','dataSync')");
+  await b.reload();
+  await until('document.body.innerText.includes("6 小时") && document.body.innerText.includes("打开并继续记录")');
+  const recorderScope = await b.run("sessionStorage.getItem('android-running')");
+  await b.run('androidTimeout()');
+  assert.equal(await b.run("sessionStorage.getItem('android-running')"), null);
+  await b.run('androidForeground()');
+  await until("Number(sessionStorage.getItem('android-starts')) === 2");
+  assert.equal(await b.run("sessionStorage.getItem('android-running')"), recorderScope);
+  await b.run('androidTimeout()');
+  await b.reload();
+  await until("Number(sessionStorage.getItem('android-starts')) === 3");
+  assert.equal(await b.run("sessionStorage.getItem('android-running')"), recorderScope);
   await until('[...document.querySelectorAll("button")].some(el => el.textContent === "停止后台记录")');
   await b.run('[...document.querySelectorAll("button")].find(el => el.textContent === "停止后台记录").click()');
   await route('/records'); await b.reload();
   await until('document.body.innerText.includes("开启后台记录")');
   assert.equal(await b.run("sessionStorage.getItem('android-running')"), null);
+  await route('/records-source');
+  await until('document.body.innerText.includes("可能加快手机耗电")');
+  await b.run(`sessionStorage.setItem('android-paused-' + ${JSON.stringify(recorderScope)}, 'task-removed'); sessionStorage.setItem('android-sessions-' + ${JSON.stringify(recorderScope)}, JSON.stringify([{reason:'task-removed',stoppedAt:Date.now()}]))`);
+  await b.reload();
+  await until('document.body.innerText.includes("手机后台记录已启动")');
+  await b.run(`sessionStorage.removeItem('android-running'); sessionStorage.setItem('android-sessions-' + ${JSON.stringify(recorderScope)}, JSON.stringify([{processExitReason:10}]))`);
+  await b.reload();
+  await until('document.body.innerText.includes("可手动继续记录")');
+  assert.equal(await b.run("sessionStorage.getItem('android-running')"), null);
+  await b.run('[...document.querySelectorAll("button")].find(el => el.textContent === "继续记录").click()');
+  await until('document.body.innerText.includes("手机后台记录已启动")');
   await selectSource('手机记录 + HA 同步');
   await until('location.hash === "#/ha" && !!sessionStorage.getItem("android-running")');
   await selectSource('HA 同步');
@@ -318,6 +379,7 @@ try {
   // Reopen an Android store written by the version that persisted a gap after 90 s.
   await b.run(`(async () => {
     const { saveDataset } = await import('/src/data/localDatabase.ts');
+    sessionStorage.removeItem('android-report');
     const at = Date.now() - 29 * 60000;
     const samples = [[0,0],[20,0],[420,4],[460,5],[720,8],[760,9],[1260,14],[1280,14],[1300,14]];
     const frames = samples.flatMap(([s, km], i) => {
@@ -325,6 +387,7 @@ try {
         data: { motion: i === samples.length - 1 ? 'parked' : 'driving', odometer: 5000 + km } };
       return [1,3,5].includes(i) ? [row, { at: row.at + 1, changed: [], data: {} }] : [row];
     });
+    frames.push({...frames.at(-1),at:frames.at(-1).at + 60000});
     await saveDataset('cloud-frames:' + sessionStorage.getItem('trip-fixture-account') + ':review-c10', frames);
   })()`);
   await route('/records?tab=trips'); await b.reload();

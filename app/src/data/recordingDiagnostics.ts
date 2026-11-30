@@ -5,6 +5,7 @@ import { failureFacts } from './serviceFailure.ts';
 const hourMs = 3_600_000;
 const slots = 48;
 export const recordingScope = (scope: string) => md5(scope);
+export const recordingJournalScope = (key: string, vin: string) => md5(JSON.stringify([key, vin.trim().toUpperCase()]));
 const slotKey = (scope: string, hour: number) => 'recordDiag.' + recordingScope(scope) + '.' + (hour % slots);
 export type RecordingEvent = 'backgroundPoll' | 'foregroundSkip' | 'attempt' | 'rateCooldown' | 'reply' | 'readFailed' |
   'invalidTime' | 'repeat' | 'charging' | 'unknownCharge' | 'committed' | 'chargingCommitted' |

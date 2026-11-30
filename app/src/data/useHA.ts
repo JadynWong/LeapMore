@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { currentEntities, invalidateHAWork, testConnection } from './ha/client';
-import { historyKey, syncHistory } from './ha/history';
+import { projectActiveTrip } from './ha/liveTrip';
+import { historyKey, mergeSamples, syncHistory } from './ha/history';
 import { archivePointer, archiveVehicles, entityRegistry, syncArchive } from './ha/archive';
 import { haChargeSessions, haOlderChargeSessions, haTripHistory, ledgerKeys, readLedger, readSavedLedger, syncLedger } from './ha/ledger';
 import { periodStart, type RecordPeriod } from './recordPeriod';
@@ -14,17 +15,17 @@ import { NetworkError } from '../platform/network';
 import { deleteDataset, deleteDatasetsWithPrefix, readDataset } from './localDatabase';
 import { trackPrefix } from './ha/cacheKeys';
 import { useSetting } from './preferences';
-import type { HAConfig, Mapping, Token } from './ha/schema';
+import type { HAConfig, Mapping, Sample, Token } from './ha/schema';
 import type { History } from './ha/history';
 
 const emptyMapping: Mapping = {};
 const emptyRecords = { trips: [], charges: [] };
 interface Binding { vin: string; mapping: Mapping; archiveId: string }
-interface HATarget { vehicleId: string; cloudVin?: string; standalone: boolean; location: boolean; mileage: boolean; enabled: boolean; viewingSettings: boolean; viewingRecords: boolean; viewingCharging: boolean; recordPeriod: RecordPeriod; recordTab: 'trips' | 'charges' | 'energy' | null; suspended?: boolean }
+interface HATarget { vehicleId: string; cloudVin?: string; standalone: boolean; location: boolean; mileage: boolean; enabled: boolean; viewingSettings: boolean; viewingTripDetail: boolean; viewingLocation: boolean; viewingRecords: boolean; viewingCharging: boolean; recordPeriod: RecordPeriod; recordTab: 'trips' | 'charges' | 'energy' | null; suspended?: boolean }
 function mergeHistory<T extends { id: string; startedAt: number }>(older: T[], recent: T[]) {
   return [...new Map([...older, ...recent].map(row => [row.id, row])).values()].sort((a,b) => b.startedAt-a.startedAt);
 }
-export function useHA({ vehicleId, cloudVin = '', standalone, location, mileage, enabled, viewingSettings, viewingRecords, viewingCharging, recordPeriod, recordTab, suspended }: HATarget) {
+export function useHA({ vehicleId, cloudVin = '', standalone, location, mileage, enabled, viewingSettings, viewingTripDetail, viewingLocation, viewingRecords, viewingCharging, recordPeriod, recordTab, suspended }: HATarget) {
   const qc = useQueryClient();
   const [config, setConfig] = useSetting<HAConfig | null>('haSettings', null);
   const [selectedCars, setSelectedCars] = useSetting<Record<string, string>>('haSelectedCars.v2', {});
@@ -46,12 +47,12 @@ export function useHA({ vehicleId, cloudVin = '', standalone, location, mileage,
   const active = ready && hasToken && !!config?.localScope;
   const discover = active && (enabled || viewingSettings);
   const refreshInterval = enabled && config?.auto ? 30_000 : false;
-  const liveInterval = viewingRecords && mileage && refreshInterval;
+  const liveInterval = (viewingRecords || viewingTripDetail) && mileage && refreshInterval;
   const retry = (count: number, error: unknown) => count < 2 && !(error instanceof NetworkError && [401, 403].includes(error.status));
   const states = useQuery({
     queryKey: ['ha', 'states', config?.url],
     enabled: discover, queryFn: ({ signal }) => currentEntities(config!, signal),
-    staleTime: 120_000, refetchInterval: liveInterval || (viewingCharging && refreshInterval) || (refreshInterval && !standalone && 120_000), retry,
+    staleTime: 120_000, refetchInterval: liveInterval || ((viewingCharging || viewingLocation && location) && refreshInterval) || (refreshInterval && !standalone && 120_000), retry,
   });
   const registry = useQuery({
     queryKey: ['ha', 'entity-registry', url], enabled: discover,
@@ -183,10 +184,25 @@ export function useHA({ vehicleId, cloudVin = '', standalone, location, mileage,
     readable && (saved.isLoading || synced === emptyRecords && (ledger.isLoading || cachedLedger.isLoading))
   );
   const trip = recordsEnabled && ledger.data?.tripsRead && !ledger.isError ? ledger.data.activeTrip : null;
-  const odometer = numberOf(currentReading?.odometer);
-  const startOdometer = trip?.startOdometerKm ?? null;
-  const activeTrip = trip && { record: trip, speedKmh: numberOf(currentReading?.speed),
-    distanceKm: odometer !== null && startOdometer !== null && odometer >= startOdometer ? odometer - startOdometer : trip.distanceKm };
+  const tripScope = trip ? JSON.stringify([config?.localScope, url, vin, trip.id, trip.startedAt, mapping]) : '';
+  const startedAt = trip?.startedAt;
+  const liveMapping = useMemo<Mapping>(() => ({ tracker: mapping.tracker, latitude: mapping.latitude, longitude: mapping.longitude,
+    speed: mapping.speed, odometer: mapping.odometer, soc: mapping.soc }), [mapping]);
+  const liveEntities = useMemo(() => new Set(Object.values(liveMapping).map(entityIdOf).filter(Boolean)), [liveMapping]);
+  const [observed, setObserved] = useState<{ scope: string; entries: Sample[] }>();
+  useEffect(() => {
+    if (!tripScope || startedAt == null) { setObserved(undefined); return; }
+    if (!states.data || states.isError) return;
+    const batch = samplesOf(states.data.filter(entity => liveEntities.has(entity.entity_id))).filter(sample => sample.at >= startedAt);
+    setObserved(prior => ({ scope: tripScope, entries: mergeSamples(prior?.scope === tripScope ? prior.entries : [], batch, startedAt) }));
+  }, [tripScope, startedAt, states.data, states.isError, liveEntities]);
+  const activeTrip = useMemo(() => {
+    if (!trip) return null;
+    const historyEntries = history.data?.entries ?? cachedHistory.data?.entries ?? [];
+    const sinceStart = historyEntries.filter(sample => sample.at >= trip.startedAt && liveEntities.has(sample.entity));
+    const entries = mergeSamples(sinceStart, observed?.scope === tripScope ? observed.entries : [], trip.startedAt);
+    return projectActiveTrip(trip, framesOf(entries, liveMapping), location);
+  }, [trip, history.data, cachedHistory.data, liveEntities, observed, tripScope, liveMapping, location]);
   const session = recordsEnabled && ledger.data?.chargesRead && !ledger.isError ? ledger.data.charges.find(charge => charge.active) : undefined;
   const activeCharge = session && { id: session.id, soc: session.socEnd, kwh: session.kwh, powerKw: session.powerTimeline?.at(-1)?.value };
 
@@ -248,7 +264,7 @@ export function useHA({ vehicleId, cloudVin = '', standalone, location, mileage,
   return {
     config, setConfig, ready, connected: active, hasToken, connect, disconnect, clearHistory, refresh, vin, candidates, fields,
     selectVehicle: (vin: string) => setSelectedCars(cars => ({ ...cars, [selectionKey]: vin })),
-    frames, records, syncedTripCount: synced.trips.length, syncedChargeCount: synced.charges.length, currentReading, batteryTemperature, batteryEntity,
+    frames, currentFrames: states.isError ? undefined : currentFrames, records, syncedTripCount: synced.trips.length, syncedChargeCount: synced.charges.length, currentReading, batteryTemperature, batteryEntity,
     rangePartial, rangeLoading, activeTrip, activeCharge, recordSyncing, ledgerSyncing: ledger.isFetching, identifying, tripUnavailable, chargeUnavailable,
     restoringTrips: restoringRecords || moreTrips && historyTrips.isLoading,
     restoringCharges: restoringRecords || extendCharges && recentCharges.isLoading || moreCharges && olderCharges.isLoading,

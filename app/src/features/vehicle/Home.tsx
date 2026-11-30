@@ -3,7 +3,7 @@ import type { RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { useModelContext } from '../context';
 import { ControlNotice } from './commands';
-import { chargeLabels, presets, QuickButton, useVehicleControls } from './controls';
+import { chargeLabels, QuickButton, useVehicleControls } from './controls';
 import { Hint, Sheet, stamp, value } from '../../ui/components';
 import { Icon } from '../../ui/Icon';
 import type { IconName } from '../../ui/Icon';
@@ -83,7 +83,7 @@ export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObj
   function saveName() { if (model.vehicle && nickname.trim()) model.rename(model.vehicle, nickname); setEdit(false); }
   const controlBlocked = !!c.reason('climate');
   const point = v.location && v.location.coordinate !== 'unknown' ? mapPoint(v.location) : null;
-  const { data: locationAddress, hasKey } = useAmapAddress(point, active && model.canSee('location') && !model.simulated);
+  const { data: locationAddress, hasKey } = useAmapAddress(model.canResolveVehicleAddress ? point : null, active && model.canSee('location') && !model.simulated);
   const mapTitle = locationAddress ? locationAddress.length > 8 ? '…' + locationAddress.slice(-8) : locationAddress : '车辆位置';
   const reev = v.powertrain === 'reev';
   return <div className="home">
@@ -109,21 +109,21 @@ export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObj
           <div className="soc-line"><Icon name="battery" size={18} /><span className="soc-text num">{value(v.soc)}{v.soc !== null && '%'}</span>
             <div className="soc-bar"><b style={{ width: Math.min(100, Math.max(0, v.soc ?? 0)) + '%' }} /></div></div>}
         <div className="energy-val num">{value(v.range)}<i>km</i></div>
-        <div className="hero-lock"><button className="lock-state" disabled={!!c.reason('lock')} onClick={c.lock}>
+        <div className="hero-lock"><button className="lock-state" disabled={!model.cabin.action(110) || !!c.reason('lock')} onClick={c.lock}>
           <Icon name={c.locked === false ? 'doorUnlock' : 'doorLock'} size={17} />
           <span className={c.locked === false ? 'lock-open-status' : undefined}>{c.locked === null ? '锁状态未知' : c.locked ? '车门已锁' : '车门未锁'}</span></button>
           {model.scenario === 'pending' && <div className="pending-lock"><span className="pill pending">待车端确认</span></div>}</div>
       </div>
       <div className="home-model-slot" ref={modelSlot} aria-hidden="true" />
       <div className="hero-actions">
-        <QuickButton icon={c.locked === false ? 'doorLock' : 'doorUnlock'} label={c.locked === false ? '上锁' : '解锁'} title={c.lockTitle}
-          status={c.locked === null ? '车门锁状态未知' : c.locked ? '车门已锁' : '车门未锁'} active={c.locked === false} onClick={c.lock} disabled={!!c.reason('lock')} />
-        <QuickButton icon={c.trunk ? 'tailgateOpen' : 'tailgate'} label="后备箱" title={c.trunkTitle}
-          status={c.trunk === null ? '后备箱状态未知' : c.trunk ? '后备箱未关' : '后备箱已关'} active={c.trunk === true} onClick={c.toggleTrunk} disabled={controlBlocked} />
-        <QuickButton icon={c.window.icon} label="车窗" title="车窗" status={c.window.status} active={c.windowOpen}
-          onClick={() => c.setSheet('windows')} disabled={controlBlocked} />
-        <QuickButton icon={c.shadeOpen ? 'roofShadeOpen' : 'roofShade'} label="遮阳帘" title="遮阳帘"
-          status={c.shadeOpen === null ? '遮阳帘状态未知' : c.shadeOpen ? '遮阳帘未关' : '遮阳帘已关'} active={c.shadeOpen === true} onClick={c.shade} disabled={controlBlocked} />
+        {model.cabin.action(110) && <QuickButton icon={c.locked === false ? 'doorLock' : 'doorUnlock'} label={c.locked === false ? '上锁' : '解锁'} title={c.lockTitle}
+          status={c.locked === null ? '车门锁状态未知' : c.locked ? '车门已锁' : '车门未锁'} active={c.locked === false} onClick={c.lock} disabled={!!c.reason('lock')} />}
+        {model.cabin.action(130) && <QuickButton icon={c.trunk ? 'tailgateOpen' : 'tailgate'} label="后备箱" title={c.trunkTitle}
+          status={c.trunk === null ? '后备箱状态未知' : c.trunk ? '后备箱未关' : '后备箱已关'} active={c.trunk === true} onClick={c.toggleTrunk} disabled={!!c.reason('trunk')} />}
+        {model.cabin.action(230) && <QuickButton icon={c.window.icon} label="车窗" title="车窗" status={c.window.status} active={c.windowOpen}
+          onClick={c.toggleWindow} disabled={!c.canToggleWindow} />}
+        {model.cabin.action(240) && <QuickButton icon={c.shadeOpen ? 'roofShadeOpen' : 'roofShade'} label="遮阳帘" title="遮阳帘"
+          status={c.shadeOpen === null ? '遮阳帘状态未知' : c.shadeOpen ? '遮阳帘未关' : '遮阳帘已关'} active={c.shadeOpen === true} onClick={c.shade} disabled={!!c.reason('shade')} />}
       </div>
     </div>
     <div className="home-cards">
@@ -131,14 +131,14 @@ export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObj
       {model.simulated && model.scenario === 'stale' && <Hint kind="warn" icon="clock">数据可能过期 · 38 分钟前</Hint>}
       <div className="grid2">
         <section className="card climate"><div className="ch-top"><Link to="/climate"><div className="temp-main num">{value(v.inside, 1)}<i>℃</i></div><div className="temp-label">车内温度</div></Link>
-          <button className={'fan-btn' + (c.climateOn ? ' on' : '')} aria-label="空调开关" disabled={controlBlocked} onClick={c.toggleClimate}><Icon name="climateFan" size={21} /></button></div>
+          {model.cabin.action(170) && <button className={'fan-btn' + (c.climateOn ? ' on' : '')} aria-label="空调开关" disabled={controlBlocked} onClick={c.toggleClimate}><Icon name="climateFan" size={21} /></button>}</div>
           <Link className="temp-target num" to="/climate" aria-label={'空调目标温度 ' + (c.targetTemp === null ? '未上报' : c.targetTemp + '℃')}>{value(c.targetTemp, 1)}<i>℃</i></Link>
-          <div className="preset-actions"><button ref={presetTrigger} className={'round-btn' + (preset ? ' on' : '')} disabled={controlBlocked}
-            onClick={() => showPreset(!preset)} aria-label="空调预设" aria-expanded={preset} aria-controls={preset ? presetId : undefined}><Icon name="climatePresets" size={19} /></button>
-            {preset && <div className="preset-bubble" id={presetId} role="group" aria-label="空调预设选项">{presets.map(p =>
+          <div className="preset-actions">{model.cabin.action(170) && c.availablePresets.length > 0 && <button ref={presetTrigger} className={'round-btn' + (preset ? ' on' : '')} disabled={controlBlocked}
+            onClick={() => showPreset(!preset)} aria-label="空调预设" aria-expanded={preset} aria-controls={preset ? presetId : undefined}><Icon name="climatePresets" size={19} /></button>}
+            {model.cabin.action(170) && preset && <div className="preset-bubble" id={presetId} role="group" aria-label="空调预设选项">{c.availablePresets.map(p =>
               <button key={p[0]} className={'preset-opt' + (c.settings.climate.preset === p[0] ? ' on' : '')}
                 onClick={() => { showPreset(false); c.preset(p); }}><span className="ic"><Icon name={p[1]} size={16} /></span>{p[0]}</button>)}</div>}
-            {c.hasComfort && <button className="round-btn" disabled={controlBlocked} onClick={() => { showPreset(false); c.setSheet('seat'); }} aria-label="座椅与加热"><Icon name="seatComfort" size={19} /></button>}</div>
+            {c.hasComfort && <button className="round-btn" onClick={() => { showPreset(false); c.setSheet('seat'); }} aria-label="座椅与加热"><Icon name="seatComfort" size={19} /></button>}</div>
         </section>
         {model.canSee('location') ? <div className="card map-card">
           <Link to="/location" className="home-map-link" aria-label="查看车辆位置">
@@ -148,10 +148,10 @@ export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObj
             <span className="map-time">{model.simulated ? '2 分钟前' : v.location?.at ? stamp(v.location.at) : v.location ? '更新时间未知' : '暂无定位'}</span>
           </Link>
           <div className="map-pills"><button className="map-pill" onClick={() => showPicture(true)}><Icon name="camera" size={13} />驻车照片</button>
-            <button className="map-pill" disabled={controlBlocked} onClick={c.find}><Icon name="carHorn" size={13} />鸣笛寻车</button>
+            {model.cabin.action(120) && <button className="map-pill" disabled={!!c.reason('find')} onClick={c.find}><Icon name="carHorn" size={13} />鸣笛寻车</button>}
           </div></div> :
           <div className="card grant-card"><div className="confirm-ic"><Icon name="locate" /></div><b>车辆定位未授权</b>
-            <Link className="link" to="/vehicle-access">查看车辆授权</Link>{!controlBlocked && <button className="map-pill" onClick={c.find}>鸣笛寻车</button>}</div>}
+            <Link className="link" to="/vehicle-access">查看车辆授权</Link>{model.cabin.action(120) && <button className="map-pill" disabled={!!c.reason('find')} onClick={c.find}>鸣笛寻车</button>}</div>}
       </div>
       <div className="home-entries">
         <Entry icon="plug" title="充电" to="/charging" scheduled={!!scheduled} />

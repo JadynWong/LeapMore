@@ -1,6 +1,10 @@
 const tailgateSide = '<path d="M2 16v-2a2 2 0 0 1 1.4-1.9L6.5 11l2.3-3.3A2 2 0 0 1 10.5 7h5.8M2 16h2.5m3.8 0h7.4m3.8 0H22v-2.5M6.5 11h8.2"/><circle cx="6.4" cy="16.1" r="1.9"/><circle cx="17.6" cy="16.1" r="1.9"/>';
 const sideWindowFrame = '<path d="M4 14 9.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5V14Z"/>';
+const mirrorOutline = '<path d="M3 15V9.5c0-2.5 2-4 4.5-4h4.3c3.4 0 6 2.4 6 5.4v2.3c0 1.8-1.5 3.3-3.3 3.3H6c-1.7 0-3-1-3-1.5Z"/><path d="m17.5 14 3 2.1v2.4h-3L14 16.5"/>';
+const fanBlades = '<circle cx="12" cy="12" r="2.2"/><path d="M10.2 10.8C7.8 7.4 8.9 3.7 12.7 3.7c3 0 3.3 3.9.9 6.6M14.1 11.3c4.3-.4 7 2.4 5.1 5.6-1.5 2.6-5 .9-6.2-2.5M11.6 14.2c-1.8 3.8-5.7 4.8-7.5 1.6-1.5-2.6 1.8-4.9 5.4-4.2"/>';
+const wheelSpokes = '<path d="M3.7 11.3c2.6-.9 5.4-1.4 8.3-1.4s5.7.5 8.3 1.4M5 13.2l3.6 1.5c1.2.5 1.9 1.4 2.1 2.7l.4 2.8m7.9-7-3.6 1.5c-1.2.5-1.9 1.4-2.1 2.7l-.4 2.8"/>';
 const icons = {
+    navCar: '<path d="m5 10 1.6-4.2A2 2 0 0 1 8.5 4.5h7a2 2 0 0 1 1.9 1.3L19 10m-14 0h14l1.4 2.2c.4.6.6 1.3.6 2v2.1c0 1-.8 1.7-1.7 1.7H4.7c-.9 0-1.7-.7-1.7-1.7v-2.1c0-.7.2-1.4.6-2L5 10Zm.3 8v1.5m13.4-1.5v1.5M6.2 13.6l2.3.4m7 0 2.3-.4"/>',
     thermometer: '<path d="M9 14.5V6a3 3 0 0 1 6 0v8.5a5 5 0 1 1-6 0Z"/><path d="M12 8v9"/><circle cx="12" cy="18" r="1.3" fill="currentColor"/>',
     calendar: '<rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3v4m9-4v4m-13 3.5h17m-13 4H10m3.5 0H16"/>',
     trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0V4Zm0 2H3v2a4 4 0 0 0 4.7 4M17 6h4v2a4 4 0 0 1-4.7 4M12 14v5m-4 1h8"/>',
@@ -13,6 +17,11 @@ const icons = {
     doorUnlock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.8"/><path d="M7.5 10.5V8a4.5 4.5 0 0 1 8.6-1.8M12 14v3"/>',
     tailgate: tailgateSide + '<path d="M16.3 7 20 9l2 4.5"/>',
     tailgateOpen: tailgateSide + '<path d="M16.3 7 21 4.3"/><path d="M21 10.5v1"/>',
+    heatWaves: '<path d="M6.5 20c2.7-4.1-2.7-7-.2-11.5L7.5 5M11.5 20c2.7-4.1-2.7-7-.2-11.5L12.5 5M16.5 20c2.7-4.1-2.7-7-.2-11.5L17.5 5"/>',
+    windshieldHeat: '<path d="M3 6.5Q12 2.5 21 6.5l-2.8 11Q12 15.5 5.8 17.5Z"/><path d="M8.7 20c2-3-1.7-4.3.1-7.5m3.1 7.5c2-3-1.7-4.3.1-7.5m3.2 7.5c2-3-1.7-4.3.1-7.5"/>',
+    fridge: '<rect x="6" y="2.5" width="12" height="18.5" rx="2.6"/><path d="M6 9h12M8.8 5.3v1.3m0 5.1v2.4M8 21v1m8-1v1"/>',
+    sideMirror: mirrorOutline,
+    heatedMirror: mirrorOutline + '<path d="M7 13c1.5-2-1.2-3.1.3-5m3.8 5c1.5-2-1.2-3.1.3-5" />',
     sideWindow: sideWindowFrame + '<path d="M4 15h16M14 6v9m-5-2.5 2.5-3.5"/>',
     sideWindowVent: sideWindowFrame + '<path d="M6 11.1h14M9 14.5l1.5-2"/>',
     sideWindowHalf: sideWindowFrame + '<path d="M4 14h16"/>',
@@ -20,7 +29,9 @@ const icons = {
     sideWindowOpen: sideWindowFrame + '<path d="M6.5 12.5h5m4 0H20"/>',
     roofShade: '<rect x="5" y="3.5" width="14" height="17" rx="3.5"/><path d="M5 11h14M8 6.5h8M8 8.75h8M10 14.5h4"/>',
     roofShadeOpen: '<rect x="5" y="3.5" width="14" height="17" rx="3.5"/><path d="M5 16h14M9 18.5h6m-3-12v5m-2-2 2 2 2-2"/>',
-    climateFan: '<circle cx="12" cy="12" r="2.2"/><path d="M10.2 10.8C7.8 7.4 8.9 3.7 12.7 3.7c3 0 3.3 3.9.9 6.6M14.1 11.3c4.3-.4 7 2.4 5.1 5.6-1.5 2.6-5 .9-6.2-2.5M11.6 14.2c-1.8 3.8-5.7 4.8-7.5 1.6-1.5-2.6 1.8-4.9 5.4-4.2"/>',
+    climateFan: fanBlades,
+    fanOff: fanBlades + '<path d="m3 3 18 18" stroke="var(--tile-face)" stroke-width="4.5"/><path d="m3 3 18 18"/>',
+    seatHeater: '<path d="m3.5 5 2.3 8.5a4 4 0 0 0 3.8 3h8.8a2 2 0 0 1 0 4H10"/><path class="seat-wave wave-one" d="M9.4 12c2.7-3.5-2.1-4.9.5-8.5"/><path class="seat-wave wave-two" d="M13.8 12c2.7-3.5-2.1-4.9.5-8.5"/><path class="seat-wave wave-three" d="M18.2 12c2.7-3.5-2.1-4.9.5-8.5"/>',
     climatePresets: '<path d="M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9M10 4v4m4 2v4M7 16v4"/>',
     seatComfort: '<path d="m5 5 2 8.5a3 3 0 0 0 3 2.3h7a2 2 0 0 1 0 4h-6m.5-15c-2 2 2 3 0 5m4-5c-2 2 2 3 0 5"/>',
     carHorn: '<path d="M3.5 11h4L15 7v10l-7.5-4h-4v-2Zm14.2-1.4a3.5 3.5 0 0 1 0 4.8m2.1-6.8a6.5 6.5 0 0 1 0 8.8"/>',
@@ -50,7 +61,8 @@ const icons = {
     wind: '<path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h7"/>',
     defrost: '<path d="M12 3v8M8 7l4-4 4 4M7 21c-2 0-3-2-3-4s1-3 3-3M12 21c-2 0-3-2-3-4s1-3 3-3M17 21c-2 0-3-2-3-4s1-3 3-3"/>',
     seat: '<path d="M8 4v9l-1.5 7h11L16 13V4"/><path d="M8 13h8M11 4v5"/>',
-    steering: '<circle cx="12" cy="12" r="9"/><path d="M12 3v9M3.6 14.4c2.1 1.9 5.1 3 8.4 3s6.3-1.1 8.4-3M9 12h6"/>',
+    steering: '<circle cx="12" cy="12" r="8.6"/>' + wheelSpokes,
+    heatedSteering: '<path d="M12.7 3.4a8.6 8.6 0 1 0 7.8 7.7"/>' + wheelSpokes + '<path d="M16 8c2.2-2.3-1.3-3.4.5-5.6M20 8c2.2-2.3-1.3-3.4.5-5.6"/>',
     spark: '<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/>',
     refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
     chevron: '<path d="m9 6 6 6-6 6"/>',

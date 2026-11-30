@@ -1,24 +1,52 @@
+import { readCabin } from './cabin';
 import { localDay } from './ha/measurements';
 import type { Charge, Point, Trip } from './ha/measurements';
 import type { EnergyDay, Vehicle } from './types';
 
+const c16: Vehicle = { id: 'demo-c16', vin: 'DEMO••1606', nickname: '三排 C16', model: 'C16', carType: 'C16', year: 2025,
+  source: 'fixture', boundOwner: true, seatLayout: 1, abilitySource: 'abilities', abilities: ['6','12','21','22','30','32','42','43','50','60','67','85','88','89'] };
 export const demoVehicles: Vehicle[] = [
-  { id: 'demo-c10', vin: 'DEMO••8821', nickname: '我的 C10', model: 'C10', year: 2026, declaredPowertrain: 'bev', source: 'fixture' },
-  { id: 'demo-b10', vin: 'DEMO••3106', nickname: '家里的 B10', model: 'B10', year: 2025, declaredPowertrain: 'bev', source: 'fixture' },
+  { id: 'demo-c10', vin: 'DEMO••8821', nickname: '我的 C10', model: 'C10', carType: 'C10', year: 2026, declaredPowertrain: 'bev',
+    source: 'fixture', boundOwner: true, seatLayout: 0, abilitySource: 'abilities', abilities: ['6','12','21','30','32','42','43','50','60','88','89'] },
+  { id: 'demo-b10', vin: 'DEMO••3106', nickname: '家里的 B10', model: 'B10', carType: 'B10', year: 2025, declaredPowertrain: 'bev',
+    source: 'fixture', boundOwner: true, seatLayout: 0, abilitySource: 'abilities', abilities: ['12','21','30'], hvac: { temperature: { min: 18, max: 30 }, fan: { min: 1, max: 5 } } },
+  c16, { ...c16, id: 'demo-c16-shared', vin: 'DEMO••1608', nickname: '共享 C16', boundOwner: false, shared: true,
+    commandRights: ['110','170','360'], grants: { control: true, location: false, mileage: false } },
 ];
+export function demoCabin(id: string) {
+  const rich = id.startsWith('demo-c16');
+  return readCabin({ '2100': 0, '2118': 0, '2101': 0, '2119': 0, '1879': rich ? 2 : 0, '1880': 0,
+    '3727': rich ? 1 : 0, '3728': 0, ...(rich && { '12276': 1, '10707': 5, '10708': 0, '10709': 1 }) });
+}
 export const haVehicle: Vehicle = { id: 'ha-local', vin: '', model: 'C10', nickname: '我的车辆', year: 0, declaredPowertrain: 'bev', source: 'ha' };
 export const demoLocation: Point = { at: Date.now() - 120_000, lat: 31.2218, lon: 121.5443, coordinate: 'gcj02' };
 export const demoTires = [240, 240, 230, 230];
 
 export function demoEnergy(days: number): EnergyDay[] {
-  const sample = [24.5, 16.4, 42.2, 11.4, 33.1, 57.3, 26.8];
+  const mileage = [98.3, 86.1, 112.5, 70.6, 104.6, 124.2, 85.7];
   return Array.from({ length: days }, (_, i) => {
     const date = new Date();
     date.setDate(date.getDate() - days + i + 1);
-    const km = sample[(7 * days + i - days + 7) % 7];
-    const efficiency = 12.1 + (i % 6) * .63;
-    return { day: localDay(+date), km, kwh: km * efficiency / 100, efficiency };
+    const day = localDay(+date);
+    const km = mileage[(date.getDay() + 6) % 7];
+    const { drive, climate, other } = demoEnergyComposition(day, day);
+    const kwh = drive + climate + other;
+    return { day, km, kwh, efficiency: kwh * 100 / km };
   });
+}
+
+// Mon–Sun fixtures add up to the same weekly split as the demo weekly report.
+export function demoEnergyComposition(from: string, through: string) {
+  const weekdays = [[12.6, 1.4, .8], [11.8, .9, .7], [14.1, 1.1, .9], [8.7, .8, .6],
+    [13.5, 1.3, 1], [16.2, 1.9, 1.2], [10, 1.2, 1]];
+  const sum = { drive: 0, climate: 0, other: 0 };
+  for (let at = Date.parse(from), end = Date.parse(through); at <= end; at += 86_400_000) {
+    const [drive, climate, other] = weekdays[(new Date(at).getUTCDay() + 6) % 7];
+    sum.drive += drive;
+    sum.climate += climate;
+    sum.other += other;
+  }
+  return sum;
 }
 
 const at = (days: number, hour: number, min: number) => {

@@ -1,13 +1,19 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { deleteLocalSecret, readLocalSecret, writeLocalSecret } from './localVault.ts';
 
+import type { Vehicle } from '../data/types';
+import type { LiveVehicles } from '../data/cloud/LiveClient';
+
 interface VaultPlugin {
+  credentials(options: { account: string; device: string; checkAccount: boolean; rejectedAccount?: string; rejectedCar?: string }): Promise<LiveVehicles>;
+  rememberVehicles(options: { account: string; device: string; vehicles: Vehicle[] }): Promise<void>;
   get(options: { key: string }): Promise<{ value?: string } | undefined>;
   set(options: { key: string; value: string }): Promise<void>;
   remove(options: { key: string }): Promise<void>;
   biometricsAvailable(): Promise<{ available: boolean }>;
   getWithBiometrics(options: { key: string }): Promise<{ value?: string } | undefined>;
 }
+export const androidSessionVault = () => Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('LeapVault') ? vault : null;
 const vault = registerPlugin<VaultPlugin>('LeapVault');
 const memory = new Map<string, string>();
 

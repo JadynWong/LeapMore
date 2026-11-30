@@ -32,8 +32,11 @@ export function PlaceSearchSheet({ adding = false, initialQuery = '', choose, cl
   const term = text.trim();
   const coordinate = parseAmapPoint(term.replace(/，/g, ',').replace(/\s/g, ''));
   const raw = m.canSee('location') ? m.current.location : null;
-  const origin = raw && raw.coordinate !== 'unknown' ? mapPoint(raw) : null;
-  const remote = useAmapSuggestions(term, origin, config, !coordinate && !configure);
+  // A search uses the location where the sheet was opened, even as new vehicle reports arrive.
+  const [searchOrigin] = useState(() => raw && raw.coordinate !== 'unknown' ? mapPoint(raw) : null);
+  const [parkedAtOpen] = useState(m.canResolveVehicleAddress);
+  const origin = m.canSee('location') ? searchOrigin : null;
+  const remote = useAmapSuggestions(term, origin, config, !coordinate && !configure, parkedAtOpen && m.canResolveVehicleAddress);
   const matches = (place: Favorite) => (place.name + place.address).toLocaleLowerCase().includes(term.toLocaleLowerCase());
   const favorites = adding || coordinate ? [] : m.favorites.filter(matches);
   const places = !config.key && m.simulated && !coordinate

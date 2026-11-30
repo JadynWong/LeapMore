@@ -111,17 +111,16 @@ export function RouteThumbnail({ runs, mapStyle }: { runs: RoutePoint[][]; mapSt
 
 export const homeMapAnchor = { x: .26, y: .44 };
 
-export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker === 'charge' ? '充电位置' : '车辆位置', sub, preview = false, illustrated = false, route, selectedAt, onRouteSelect }: {
-  lat: number; lon: number; height?: number | '100%'; name?: string; sub?: string; preview?: boolean; illustrated?: boolean;
+export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker === 'charge' ? '充电位置' : '车辆位置', live = false, preview = false, illustrated = false, route, selectedAt, onRouteSelect }: {
+  lat: number; lon: number; height?: number | '100%'; name?: string; live?: boolean; preview?: boolean; illustrated?: boolean;
   marker?: 'car' | 'charge'; route?: RoutePoint[]; selectedAt?: number | null; onRouteSelect?: (at: number | null) => void;
 }) {
-  const recordMap = !!route || marker === 'charge';
   const box = useRef<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, ScreenPoint>());
   const drag = useRef<{ start: ScreenPoint; camera: Camera; picking: boolean; moved: boolean; fromPinch?: boolean } | null>(null);
   const pinch = useRef<{ world: ScreenPoint; zoom: number; length: number } | null>(null);
   const [size, setSize] = useState({ w: 360, h: typeof height === 'number' ? height : 240 });
-  const [view, setView] = useState<Camera>({ center: [lat, lon], zoom: route ? 13 : 16 });
+  const [view, setView] = useState<Camera>({ center: [lat, lon], zoom: route && !live ? 13 : 16 });
   const camera = useRef(view);
   camera.current = view;
   const [follow, setFollow] = useState(true);
@@ -151,7 +150,7 @@ export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker
     return () => ro.disconnect();
   }, [height]);
 
-  const fit = useMemo(() => route?.length ? fitRoute(route, size.w, size.h) : null, [route, size.w, size.h]);
+  const fit = useMemo(() => !live && route?.length ? fitRoute(route, size.w, size.h) : null, [live, route, size.w, size.h]);
   useEffect(() => {
     if (!follow) return;
     setView(current => ({ center: fit?.center ?? [lat, lon], zoom: fit?.zoom ?? current.zoom }));
@@ -254,9 +253,9 @@ export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker
   }
 
   return (
-    <div className={'amap-view' + (isDark ? ' is-dark' : '') + (preview ? ' amap-preview' : '') + (recordMap ? ' amap-record' : '') + (route ? ' amap-trip' : '')}
+    <div className={'amap-view' + (isDark ? ' is-dark' : '') + (preview ? ' amap-preview' : '') + (preview ? '' : ' amap-record') + (route ? ' amap-trip' : '')}
       data-map-style={mapChoice} data-map-zoom={z.toFixed(3)}
-      style={recordMap ? { height, '--map-control-opacity': opacity / 100 } as CSSProperties : { height }} ref={box}>
+      style={{ height, '--map-control-opacity': opacity / 100 } as CSSProperties} ref={box}>
       <div className="amap-tiles">
         {illustrated && <div className="map-bg" style={preview ? undefined : {
           transform: `translate(${carLeft - size.w / 2}px, ${carTop - size.h / 2}px) scale(${Math.max(1, 2 ** (z - 16))})`,
@@ -270,7 +269,7 @@ export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker
         {trajectory.paths.map(([color, path]) => <path className="amap-speed-path" key={color} d={path} fill="none" stroke={color} strokeWidth="4" strokeLinecap="round" />)}
         {trajectory.gaps && <path d={trajectory.gaps} fill="none" stroke="#727781" strokeWidth="2.5" strokeDasharray="4 4" />}
         <circle aria-label="起点" cx={segments[0].x} cy={segments[0].y} r="6" fill="var(--trip-origin)" stroke="white" strokeWidth="2" />
-        <circle aria-label="终点" cx={segments.at(-1)!.x} cy={segments.at(-1)!.y} r="6" fill="var(--trip-destination)" stroke="white" strokeWidth="2" />
+        <circle aria-label={live ? '最新定位' : '终点'} data-sample-at={segments.at(-1)!.at} cx={segments.at(-1)!.x} cy={segments.at(-1)!.y} r="6" fill="var(--trip-destination)" stroke="white" strokeWidth="2" />
         {picked && <circle className="amap-route-cursor" data-sample-at={picked.at} cx={picked.x} cy={picked.y} r="7" fill="var(--accent)" stroke="white" strokeWidth="3" />}
       </svg>}
       {trajectory.withSpeed && segments.length > 1 && <div className="amap-speed-legend" aria-label="轨迹速度范围">
@@ -287,27 +286,26 @@ export function AmapView({ lat, lon, height = 240, marker = 'car', name = marker
       </button>}
       {!preview && (
         <>
-          {!recordMap && <div className="amap-bar"><div className="amap-title"><b>{name}</b>{sub && <small>{sub}</small>}</div></div>}
           <div className="amap-ctl" ref={toolBox} onKeyDown={e => {
             if (toolsOpen && e.key === 'Escape') { setToolsOpen(false); toolButton.current?.focus(); }
           }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setToolsOpen(false); }}>
             <button type="button" className={follow ? 'on' : ''} onClick={() => {
               setFollow(true); updateCamera(fit ?? { center: [lat, lon], zoom: 16 }); setToolsOpen(false);
-            }} aria-label={route ? '回到路线' : marker === 'charge' ? '回到充电位置' : '跟随车辆'}><Icon name="locate" size={16} /></button>
-            {recordMap && <button type="button" ref={toolButton} aria-label="地图设置" aria-expanded={toolsOpen} aria-controls={toolsId}
-              onClick={() => setToolsOpen(!toolsOpen)}><Icon name="layers" size={16} /></button>}
-            {(!recordMap || toolsOpen) && <div className={recordMap ? 'amap-tools-panel' : 'amap-vehicle-tools'} id={toolsId}>
+            }} aria-label={live ? '跟随车辆' : route ? '回到路线' : marker === 'charge' ? '回到充电位置' : '跟随车辆'}><Icon name="locate" size={16} /></button>
+            <button type="button" ref={toolButton} aria-label="地图设置" aria-expanded={toolsOpen} aria-controls={toolsId}
+              onClick={() => setToolsOpen(!toolsOpen)}><Icon name="layers" size={16} /></button>
+            {toolsOpen && <div className="amap-tools-panel" id={toolsId}>
               <div className="amap-zoom">
                 <button type="button" onClick={() => zoomBy(1)} aria-label="放大"><Icon name="plus" size={15} /></button>
                 <button type="button" onClick={() => zoomBy(-1)} aria-label="缩小"><Icon name="minus" size={15} /></button>
               </div>
               <button type="button" className="amap-style" onClick={() => setMapChoice(choice => mapChoices[(mapChoices.indexOf(choice) + 1) % mapChoices.length])}
                 aria-label="切换底图" title={mapChoice === 'system' ? '跟随系统颜色' : undefined}>
-                {recordMap && <span>底图</span>}{mapLabels[mapChoice]}
+                <span>底图</span>{mapLabels[mapChoice]}
               </button>
-              {recordMap && <label className="amap-opacity"><span>控件不透明度</span><output>{opacity}%</output>
+              <label className="amap-opacity"><span>控件不透明度</span><output>{opacity}%</output>
                 <input type="range" aria-label="地图控件不透明度" min={35} max={100} value={opacity} onChange={e => setOpacity(e.currentTarget.valueAsNumber)} />
-              </label>}
+              </label>
             </div>}
           </div>
           {!illustrated && <span className="amap-attrib">© 高德地图</span>}

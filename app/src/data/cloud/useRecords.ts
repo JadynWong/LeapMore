@@ -1,22 +1,24 @@
-import { noteRecording } from '../recordingDiagnostics';
-import { hasBackgroundRecorder } from '../../platform/recorder';
+import { noteRecording, recordingScope, recordingJournalScope } from '../recordingDiagnostics';
+import { hasBackgroundRecorder, recorder } from '../../platform/recorder';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { deleteDataset, readDataset, updateDataset } from '../localDatabase';
 import type { CarState } from '../types';
 import type { Charge, Frame } from '../ha/measurements';
 import { deriveTrips, numberOf, withChargePositions } from '../ha/measurements';
-import type { LiveVehicleClient } from './LiveClient';
+import { mapState, type LiveVehicleClient } from './LiveClient';
 import { appendCloudFrame, cloudFrame, dayStart, mergeTripFrames, RepeatedReportParking } from './records';
 import { reconcileCharges, sampledCharges } from './charges';
 import type { VehicleEnergySettings } from '../vehicleEnergy';
+
+import { FrameQueue } from './frameQueue';
 
 const empty: Frame[] = [];
 const chargeCacheTime = 6 * 60 * 60_000;
 type ChargeCache = { at: number; rows: Charge[] };
 
 export function useCloudRecords(key: string, vehicle: string, client: LiveVehicleClient | null,
-  recording: boolean, location: boolean, state: CarState | undefined, settings: VehicleEnergySettings, observedAt: number, manualTrips = false, nativeSampling = false, pollIntervalMs?: number) {
+  recording: boolean, location: boolean, state: CarState | undefined, settings: VehicleEnergySettings, observedAt: number, manualTrips = false, nativeSampling = false, pollIntervalMs?: number, vin = '') {
   const readable = !!key;
   const frameKey = 'cloud-frames:' + key;
   const chargeKey = 'cloud-charges:' + key;
@@ -31,13 +33,72 @@ export function useCloudRecords(key: string, vehicle: string, client: LiveVehicl
   const importFrames = useCallback((batch: Frame[]) => {
     const commit = writing.current.catch(() => {}).then(async () => {
       if (blocked.current || scope.current !== frameKey) throw new Error('记录范围已变更');
-      const frames = await updateDataset<Frame[]>(frameKey, prior => mergeTripFrames(prior ?? [], batch));
+      const frames = await updateDataset<Frame[]>(frameKey, prior => {
+        const existing = prior ?? [];
+        if (batch.length === 1 && (!existing.length || batch[0].at > existing[existing.length - 1].at)) return appendCloudFrame(existing, batch[0]);
+        return mergeTripFrames(existing, batch);
+      });
       if (!blocked.current && scope.current === frameKey) setSaved({ key: frameKey, frames });
     });
     writing.current = commit;
     return commit;
   }, [frameKey]);
 
+  const queue = useMemo(() => {
+    const android = hasBackgroundRecorder() && !!key;
+    const scope = recordingJournalScope(key, vin);
+    return new FrameQueue(async batch => {
+      await importFrames(batch);
+      if (android) for (const frame of batch) noteRecording(key,
+        frame.data.charge === 'charging' ? ['committed', 'chargingCommitted'] : ['committed']);
+    }, android ? {
+      stage: frames => recorder.stage({ scope, frames }),
+      batch: async () => {
+        const batch = await recorder.batch({ scope });
+        const frames = batch.rows.flatMap(row => {
+          if ('frame' in row) return [row.frame];
+          const state = mapState(vehicle, vin, row.payload, row.t03);
+          const frame = cloudFrame(state, location, row.received, row.delay);
+          return frame ? [frame] : [];
+        });
+        return { cursor: batch.cursor, frames };
+      },
+      ack: cursor => recorder.ack({ scope, cursor }),
+    } : undefined);
+  }, [key, vehicle, vin, location, importFrames]);
+  const [writeIssue, setWriteIssue] = useState('');
+  const flush = useRef<() => void>();
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const drain = () => {
+      if (!live || blocked.current) return;
+      clearTimeout(retry);
+      void queue.flush().then(() => { if (live) setWriteIssue(''); }).catch(error => {
+        if (!live || blocked.current) return;
+        setWriteIssue('本机采样尚未导入，稍后自动重试。');
+        if (hasBackgroundRecorder()) noteRecording(key, ['writeFailed'], { error });
+        clearTimeout(retry);
+        retry = setTimeout(drain, 5000);
+      });
+    };
+    setWriteIssue('');
+    flush.current = drain;
+    drain();
+    const wake = () => { if (!document.hidden) drain(); };
+    document.addEventListener('visibilitychange', wake);
+    const listener = hasBackgroundRecorder() && recorder.addListener('sample', event => {
+      if (event.scope === recordingScope(key)) wake();
+    });
+    return () => {
+      live = false;
+      flush.current = undefined;
+      clearTimeout(retry);
+      document.removeEventListener('visibilitychange', wake);
+      if (listener) void listener.then(l => l.remove()).catch(() => {});
+    };
+  }, [key, queue]);
   useEffect(() => {
     if (!readable) return;
     let current = true;
@@ -50,7 +111,7 @@ export function useCloudRecords(key: string, vehicle: string, client: LiveVehicl
       try {
         const frames = await readDataset<Frame[]>(frameKey);
         if (!current || blocked.current) return;
-        setSaved({ key: frameKey, frames: frames ?? empty });
+        setSaved(previous => previous?.key === frameKey ? previous : { key: frameKey, frames: frames ?? empty });
         setIssue('');
         if (retry !== undefined && hasBackgroundRecorder()) noteRecording(key, ['storageRestored']);
       } catch (error) {
@@ -65,31 +126,13 @@ export function useCloudRecords(key: string, vehicle: string, client: LiveVehicl
   }, [readable, key, frameKey]);
 
   useEffect(() => {
-    if (!recording || nativeSampling || blocked.current || saved?.key !== frameKey || !state || state.vehicleId !== vehicle) return;
+    if (!recording || nativeSampling || blocked.current || !state || state.vehicleId !== vehicle) return;
     const report = cloudFrame(state, location && (!manualTrips || state.charging === 'charging'), Date.now(), pollIntervalMs);
     if (!report) return;
     const frame = !manualTrips && parking.observe(report, observedAt) || report;
     if (manualTrips) frame.chargeOnly = true;
-    const frames = appendCloudFrame(saved.frames, frame);
-    if (frames === saved.frames) return;
-    setSaved({ key: frameKey, frames });
-    writing.current = writing.current.catch(() => {}).then(async () => {
-      let inserted = false;
-      const committed = await updateDataset<Frame[]>(frameKey, prior => {
-        const existing = prior ?? saved.frames;
-        const next = appendCloudFrame(existing, frame);
-        inserted = existing !== next;
-        return next;
-      });
-      if (inserted && hasBackgroundRecorder()) noteRecording(key, frame.data.charge === 'charging'
-        ? ['committed', 'chargingCommitted'] : ['committed']);
-      if (manualTrips && !blocked.current && scope.current === frameKey) setSaved({ key: frameKey, frames: committed });
-    });
-    void writing.current.catch(error => {
-      if (scope.current === frameKey) setIssue('无法保存本机车况采样。');
-      if (hasBackgroundRecorder()) noteRecording(key, ['writeFailed'], { error });
-    });
-  }, [recording, key, frameKey, location, saved, state, vehicle, manualTrips, nativeSampling, pollIntervalMs, observedAt, parking]);
+    if (queue.offer(frame)) flush.current?.();
+  }, [recording, frameKey, location, state, vehicle, manualTrips, nativeSampling, pollIntervalMs, observedAt, parking, queue]);
 
   const charges = useQuery({ queryKey: ['cloud', 'charges', key, location], enabled: recording, staleTime: chargeCacheTime, retry: false,
     queryFn: async ({ signal }) => {
@@ -120,11 +163,11 @@ export function useCloudRecords(key: string, vehicle: string, client: LiveVehicl
   const liveTripFrame = tripFrame && Date.now() - tripFrame.at <= 90_000 ? tripFrame : undefined;
   const liveFrame = latestFrame && Date.now() - latestFrame.at <= 90_000 ? latestFrame : undefined;
   const trip = trips[0];
-  const activeTrip = recording && liveTripFrame && trip?.endedAt === null ? {
+  const activeTrip = recording && tripFrame && trip?.endedAt === null ? {
     id: trip.id,
-    record: { ...trip, durationMin: (liveTripFrame.at - trip.startedAt) / 60_000 },
-    speedKmh: numberOf(liveTripFrame.data.speed),
-    distanceKm: trip.distanceKm ?? (trip.startedAt === liveTripFrame.at && numberOf(liveTripFrame.data.odometer) !== null ? 0 : null),
+    record: { ...trip, durationMin: (tripFrame.at - trip.startedAt) / 60_000 },
+    speedKmh: numberOf(liveTripFrame?.data.speed),
+    distanceKm: trip.distanceKm ?? (trip.startedAt === tripFrame.at && numberOf(tripFrame.data.odometer) !== null ? 0 : null),
   } : null;
   const session = localCharges.at(-1);
   const activeCharge = recording && liveFrame?.data.charge === 'charging' && session?.active ? {
@@ -149,13 +192,15 @@ export function useCloudRecords(key: string, vehicle: string, client: LiveVehicl
   }, [recording, key, state?.charging, refetch]);
   async function clear() {
     blocked.current = true;
+    await queue.reset();
     await writing.current.catch(() => {});
     try {
+      if (key && hasBackgroundRecorder()) await recorder.clearScope({ scope: recordingJournalScope(key, vin) });
       if (key) await Promise.all([deleteDataset(frameKey), deleteDataset(chargeKey), deleteDataset('cloud-energy:' + key)]);
       if (scope.current === frameKey) setSaved({ key: frameKey, frames: empty });
     } finally { if (scope.current === frameKey) blocked.current = false; }
   }
   return { trips: completedTrips, charges: rows, frames, activeTrip, activeCharge, loading: readable && (cachedCharges.isLoading || recording && charges.isFetching),
     restoringFrames: readable && saved?.key !== frameKey && !issue && !blocked.current,
-    error: charges.error, issue, clear, importFrames, refreshCharges: refetch };
+    error: charges.error, issue: writeIssue || issue, clear, importFrames, refreshCharges: refetch };
 }

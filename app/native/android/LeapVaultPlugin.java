@@ -18,6 +18,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -25,6 +28,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 @CapacitorPlugin(name = "LeapVault")
 public class LeapVaultPlugin extends Plugin {
+    private static final ExecutorService sessions = Executors.newSingleThreadExecutor();
     private static final String ALIAS = "leapmore.vault.v1";
     private static final String BIOMETRIC_PREFIX = "remote-control-biometric:";
 
@@ -68,7 +72,7 @@ public class LeapVaultPlugin extends Plugin {
         } catch (Exception ignored) { call.reject("安全存储读取失败"); }
     }
 
-    private static synchronized void store(Context context, String id, String value) throws Exception {
+    static synchronized void store(Context context, String id, String value) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
@@ -93,6 +97,42 @@ public class LeapVaultPlugin extends Plugin {
         cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.decode(fragments[0], Base64.NO_WRAP)));
         cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
         return new String(cipher.doFinal(Base64.decode(fragments[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
+    }
+
+    @PluginMethod
+    public void credentials(PluginCall call) {
+        sessions.execute(() -> {
+            try {
+                JSONObject s = RecorderCloud.session(getContext(), call.getString("account", ""),
+                    call.getString("device", ""), call.getString("rejectedCar", ""),
+                    call.getBoolean("checkAccount", false), call.getString("rejectedAccount", ""));
+                call.resolve(JSObject.fromJSONObject(s));
+            } catch (RecorderCloud.Failure e) {
+                call.reject("车辆会话不可用", e.kind);
+            } catch (Exception e) {
+                call.reject("暂时无法续期，请稍后重试", "transient");
+            }
+        });
+    }
+    @PluginMethod
+    public void rememberVehicles(PluginCall call) {
+        try {
+            synchronized (LeapVaultPlugin.class) {
+                String raw = LeapVaultPlugin.stored(getContext(), "leapmotor-session");
+                if (raw != null) {
+                    JSONObject s = new JSONObject(raw);
+                    if (s.getString("deviceId").equals(call.getString("device"))
+                        && s.getJSONObject("account").getString("userId").equals(call.getString("account"))) {
+                        if (!LeapVaultPlugin.replaceSession(
+                                getContext(), raw, s.put("vehicles", call.getArray("vehicles")).toString()))
+                            throw new IllegalStateException();
+                    }
+                }
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("无法保存车辆列表");
+        }
     }
 
     @SuppressWarnings("deprecation")

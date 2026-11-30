@@ -1,0 +1,279 @@
+package com.leapmore.app;
+
+import android.content.Context;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.TreeMap;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Read-only cloud transport shared by the recorder and Android session renewal. */
+final class RecorderCloud {
+    static final String GLOBAL = "https://app-gw-global-master.leapmotor.com";
+    static final String LIST = GLOBAL + "/app/app-global-service/v1/vehicle/";
+    static final String CAR = "https://appgateway.leapmotor.com";
+    static final String ACCOUNT = "https://appuser.leapmotor.cn/app-user";
+    static final String VERSION = "1.22.98";
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    static class Failure extends IOException {
+        final String kind;
+        Failure(String kind) {
+            super(kind);
+            this.kind = kind;
+        }
+    }
+
+    static JSONObject json(Object... pairs) throws Exception {
+        JSONObject obj = new JSONObject();
+        for (int i = 0; i < pairs.length; i += 2)
+            obj.put((String) pairs[i], pairs[i + 1]);
+        return obj;
+    }
+
+    static JSONObject http(String method, String address, JSONObject headers, String body) throws Exception {
+        URL url = new URL(address);
+        String host = url.getHost().toLowerCase(Locale.ROOT);
+        if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getPort() != -1
+            || !(host.endsWith(".leapmotor.com") || host.endsWith(".leapmotor.cn")))
+            throw new IOException();
+        HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
+        try {
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setRequestMethod(method);
+            for (java.util.Iterator<String> it = headers.keys(); it.hasNext();) {
+                String k = it.next();
+                conn.setRequestProperty(k, headers.getString(k));
+            }
+            if (body != null) {
+                conn.setDoOutput(true);
+                try (java.io.OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes(body));
+                }
+            }
+            int status = conn.getResponseCode();
+            if (status == 401 || status == 403 || status == 429)
+                throw new Failure(status == 401 ? "auth" : status == 403 ? "forbidden" : "rate");
+            if (status < 200 || status >= 300)
+                throw new IOException();
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    if (out.size() + n > 2_000_000)
+                        throw new IOException();
+                    out.write(chunk, 0, n);
+                }
+                return new JSONObject(out.toString("UTF-8"));
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    static int code(JSONObject res) {
+        return res.optInt("code", res.optInt("result", 200));
+    }
+    static JSONObject checked(JSONObject res) throws Exception {
+        int code = code(res);
+        if (code == 401 || code == 302002004 || code == 302010202 || code == 302010219)
+            throw new Failure("auth");
+        if (code == 403)
+            throw new Failure("forbidden");
+        String message = res.optString("message");
+        if (code == 429 || code == 1023 || message.contains("频繁") || message.contains("风控"))
+            throw new Failure("rate");
+        if (code != 0 && code != 200)
+            throw new Failure("service");
+        return res.getJSONObject("data");
+    }
+
+    static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+    static String hex(byte[] b) {
+        StringBuilder s = new StringBuilder();
+        for (byte v : b)
+            s.append(Character.forDigit(v >> 4 & 15, 16)).append(Character.forDigit(v & 15, 16));
+        return s.toString();
+    }
+    private static String digest(String alg, String s) throws Exception {
+        return hex(MessageDigest.getInstance(alg).digest(bytes(s)));
+    }
+    private static String concat(JSONObject... objects) throws Exception {
+        TreeMap<String, String> fields = new TreeMap<>();
+        for (JSONObject obj : objects)
+            for (java.util.Iterator<String> it = obj.keys(); it.hasNext();) {
+                String k = it.next();
+                fields.put(k, obj.getString(k));
+            }
+        StringBuilder out = new StringBuilder();
+        for (String value : fields.values())
+            out.append(value);
+        return out.toString();
+    }
+    static String enc(String s) throws Exception {
+        return URLEncoder.encode(s, "UTF-8");
+    }
+    private static String nonce() {
+        return String.valueOf(1000000 + RANDOM.nextInt(8999999));
+    }
+    private static JSONObject core() throws Exception {
+        return json("acceptLanguage", "zh-CN", "channel", "1", "deviceType", "android", "source", "leapmotor",
+            "timestamp", String.valueOf(System.currentTimeMillis()), "version", VERSION);
+    }
+    private static void common(JSONObject h) throws Exception {
+        h.put("x-region", "CN").put("x-subversion", "3.21.3-2").put("x-api-signature-version", "2.0");
+    }
+    static JSONObject headers(JSONObject s, JSONObject params, String vin, String type) throws Exception {
+        JSONObject car = s.getJSONObject("car");
+        JSONObject h = core().put("deviceId", s.getString("deviceId"));
+        String key = car.getString("hkdfKeyHex");
+        byte[] raw = new byte[key.length() / 2];
+        for (int i = 0; i < raw.length; i++)
+            raw[i] = (byte) Integer.parseInt(key.substring(i * 2, i * 2 + 2), 16);
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(raw, "HmacSHA256"));
+        String sig = hex(mac.doFinal(bytes(concat(h, params))));
+        common(h);
+        h.put("token", car.getString("accessToken"))
+            .put("userId", s.getJSONObject("account").getString("userId"))
+            .put("sign", sig)
+            .put("digest", sig)
+            .put("Content-Type", "application/x-www-form-urlencoded");
+        if (!vin.isEmpty())
+            h.put("carvin", vin);
+        if (!type.isEmpty())
+            h.put("cartype", type);
+        return h;
+    }
+
+    private static JSONObject refresh(JSONObject a, String device) throws Exception {
+        String refresh = a.optString("refreshToken"), number = a.optString("accountNumber");
+        if (refresh.isEmpty() || number.isEmpty())
+            throw new Failure("auth");
+        String time = String.valueOf(System.currentTimeMillis()), nonce = nonce(), id = a.getString("userId");
+        String sign = digest("MD5",
+            concat(json("accountId", id, "accountNumber", number, "deviceID", device, "nonce", nonce,
+                "refreshtoken", refresh, "timespan", time)))
+                          .substring(8, 24);
+        JSONObject h = json("APPPlatform", "Android", "APPVersion", VERSION, "C-VERSIONS", "APP", "APPImei",
+            device, "Content-Type", "application/json;charset=UTF-8", "XFX-CDN-CROSS-REFRESH-NODE", refresh);
+        JSONObject data = checked(http("GET",
+            ACCOUNT + "/appuseroperate/getnewtoken?timespan=" + time + "&nonce=" + nonce
+                + "&deviceID=" + enc(device) + "&accountId=" + enc(id) + "&accountNumber=" + enc(number)
+                + "&signStr=" + sign,
+            h, null));
+        String token = data.getString("token");
+        if (token.isEmpty())
+            throw new IOException();
+        JSONObject next = new JSONObject(a.toString()).put("token", token);
+        if (!data.optString("refreshToken").isEmpty())
+            next.put("refreshToken", data.getString("refreshToken"));
+        long ttl = data.optLong("tokenExpired", 21600);
+        return next.put("expiresAt", System.currentTimeMillis() + 1000L * (ttl > 0 ? ttl : 21600));
+    }
+    private static JSONObject exchange(JSONObject account) throws Exception {
+        JSONObject h = core().put("nonce", nonce());
+        JSONObject body = json("identifier", account.getString("userId"), "security",
+            account.getString("token"), "identifierType", "1");
+        String sig = digest("SHA-256", concat(h, body));
+        common(h);
+        h.put("Content-Type", "application/json; charset=utf-8");
+        JSONObject reply = null;
+        for (String variant : Arrays.asList(sig.toUpperCase(Locale.ROOT), sig, null)) {
+            h.put("sign", variant).put("digest", variant);
+            try {
+                reply = http("POST", GLOBAL + "/base/base-user/account/v1/login", h, body.toString());
+            } catch (Failure error) {
+                if (variant == null || !(error.kind.equals("auth") || error.kind.equals("forbidden"))) throw error;
+                continue;
+            }
+            JSONObject data = reply.optJSONObject("data");
+            if (data == null || data.optString("accessToken").isEmpty()) {
+                if (code(reply) == 429 || code(reply) == 1023)
+                    checked(reply);
+                continue;
+            }
+            String token = data.getString("accessToken");
+            JSONObject sp = data.getJSONObject("signParam");
+            byte[] b = Base64.decode(token.split("\\.")[2], Base64.URL_SAFE);
+            byte[] r2 = Base64.decode(sp.getString("r2"), Base64.URL_SAFE),
+                   r3 = Base64.decode(sp.getString("r3"), Base64.URL_SAFE);
+            byte[] key = new byte[Math.min(b.length, Math.min(r2.length, r3.length))];
+            if (key.length == 0)
+                throw new IOException();
+            for (int i = 0; i < key.length; i++)
+                key[i] = (byte) (b[i] ^ r2[i] ^ r3[i]);
+            return json("accessToken", token, "hkdfKeyHex", hex(key), "refreshToken",
+                data.opt("refreshToken"), "expiresAt",
+                System.currentTimeMillis() + data.optLong("tokenExpireTime", 7200) * 1000L);
+        }
+        checked(reply);
+        throw new IOException();
+    }
+
+    // The lock spans renewal only. Login/logout can replace the vault while a network call is pending.
+    static synchronized JSONObject session(Context ctx, String accountId, String device, String rejectedCar,
+        boolean checkAccount, String rejectedAccount) throws Exception {
+        String original = LeapVaultPlugin.stored(ctx, "leapmotor-session");
+        if (original == null)
+            throw new Failure("auth");
+        JSONObject s = new JSONObject(original), a = s.getJSONObject("account"), car = s.getJSONObject("car");
+        if (!device.equals(s.getString("deviceId")) || !accountId.equals(a.getString("userId")))
+            throw new Failure("binding");
+        long soon = System.currentTimeMillis() + 60_000;
+        boolean forcedAccount = a.getString("token").equals(rejectedAccount);
+        if (!forcedAccount && !(checkAccount && a.optLong("expiresAt") <= soon)
+            && car.optLong("expiresAt") > soon && !car.getString("accessToken").equals(rejectedCar))
+            return s;
+        boolean renewed = forcedAccount || a.optLong("expiresAt") <= soon;
+        if (renewed) {
+            a = refresh(a, device);
+            original = savePart(ctx, original, "account", a);
+        }
+        try {
+            car = exchange(a);
+        } catch (Failure e) {
+            if (renewed || !"auth".equals(e.kind))
+                throw e;
+            a = refresh(a, device);
+            original = savePart(ctx, original, "account", a);
+            car = exchange(a);
+        }
+        return new JSONObject(savePart(ctx, original, "car", car));
+    }
+    private static String savePart(Context ctx, String original, String field, JSONObject value)
+        throws Exception {
+        synchronized (LeapVaultPlugin.class) {
+            String raw = LeapVaultPlugin.stored(ctx, "leapmotor-session");
+            if (raw == null)
+                throw new Failure("binding");
+            JSONObject before = new JSONObject(original), latest = new JSONObject(raw);
+            for (String k : Arrays.asList("deviceId", "account", "car")) {
+                if (!before.getString(k).equals(latest.getString(k)))
+                    throw new Failure("binding");
+            }
+            String next = latest.put(field, value).toString();
+            if (!LeapVaultPlugin.replaceSession(ctx, raw, next))
+                throw new IOException();
+            return next;
+        }
+    }
+}

@@ -1,6 +1,7 @@
 import { TimePicker } from '../../ui/Picker';
 import { ManualTripCard } from './ManualTripCard';
 import { supportsManualTrips } from '../../platform/iosTrip';
+import { harmonyPhoneRecordingIssue } from '../../platform/recorder';
 import { Capacitor } from '@capacitor/core';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -14,7 +15,7 @@ import { Icon } from '../../ui/Icon';
 import { MileageNotice } from './Energy';
 import { localDay } from '../../data/ha/measurements';
 import { haTripTrack } from '../../data/ha/ledger';
-import { defaultRecordSource, useSetting } from '../../data/preferences';
+import { defaultRecordSource, sourceUsesPhone, useSetting } from '../../data/preferences';
 import { demoActiveCharge, demoActiveTrip } from '../../data/demo';
 import type { Charge, Point, Trip } from '../../data/ha/measurements';
 import { readSetting } from '../../data/localDatabase';
@@ -231,7 +232,7 @@ export function RecordsPage() {
   const demoCharge = useMemo(() => demoCharging ? demoActiveCharge(soc, power) : null, [demoCharging, soc, power]);
   const phoneTrip = demoTrip ? { record: demoTrip, speedKmh: 48, distanceKm: demoTrip.distanceKm } : m.cloudRecords.activeTrip;
   const phoneCharge = demoCharge ? { id: demoCharge.id, soc, kwh: demoCharge.kwh, powerKw: power } : m.cloudRecords.activeCharge;
-  const activeTrip = (m.usesHA && m.ha.activeTrip) || (m.usesPhone && phoneTrip);
+  const activeTrip = (m.usesPhone && phoneTrip) || (m.usesHA && m.ha.activeTrip);
   const activeCharge = (m.usesPhone && phoneCharge) || (m.usesHA && !phoneTrip && m.ha.activeCharge);
   const chargeMetrics: [string, string][] = activeCharge ? [
     ['实时电量', socText(activeCharge.soc)], ['已充入电量', liveReading(activeCharge.kwh, 'kWh')],
@@ -559,8 +560,7 @@ function TripDetailContent({ trip, loading = false, restoringSession = false, ac
   const track = useQuery({ queryKey: ['ha', 'trip-track', m.ha.config?.localScope, m.ha.config?.url, m.ha.vin, haId, active, m.usesHA],
     queryFn: ({ signal }) => haTripTrack(m.ha.config!, m.ha.vin, haId, signal, 20_000, m.usesHA ? 'refresh' : 'saved-first'),
     networkMode: 'offlineFirst',
-    enabled: m.canSee('mileage') && showRoute && !!haId && m.ha.connected && !!m.ha.vin, staleTime: 5 * 60_000,
-    refetchInterval: active ? 30_000 : false });
+    enabled: !active && trip?.endedAt != null && m.canSee('mileage') && showRoute && !!haId && m.ha.connected && !!m.ha.vin, staleTime: 5 * 60_000 });
   const temperatures = useRecordTemperatures(trip, active);
   const samples = useMemo(() => tripTimeline(trip, showRoute ? track.data : undefined), [trip, showRoute, track.data]);
   const speedSamples = showRoute && track.data?.length ? track.data : trip?.speeds;
@@ -574,8 +574,9 @@ function TripDetailContent({ trip, loading = false, restoringSession = false, ac
     { label: '定位', value: selectedPosition.lat.toFixed(5) + ', ' + selectedPosition.lon.toFixed(5) },
   ] : [{ label: '定位', value: '暂无定位' }] : undefined;
   const first = route[0], last = route.at(-1);
-  const firstAddress = useAmapAddress(first, showRoute && !m.simulated).data;
-  const lastAddress = useAmapAddress(active || trip?.endedAt === null ? undefined : last, showRoute && !m.simulated).data;
+  const resolveEndpoints = showRoute && !m.simulated && !active && trip?.endedAt != null;
+  const firstAddress = useAmapAddress(resolveEndpoints ? first : null).data;
+  const lastAddress = useAmapAddress(resolveEndpoints ? last : null).data;
   const routePending = !first && (loading || track.isFetching || !!haId && m.ha.identifying);
   const displayMap = restoringSession || showRoute;
   const liveTrip = trip?.source === 'live';
@@ -590,7 +591,7 @@ function TripDetailContent({ trip, loading = false, restoringSession = false, ac
     </>;
   return <div className="record-detail-content">
       {trip?.reconstructed && <Hint>{trip.mileageRemainder ? '本段为手机记录中尚未被 HA 行程覆盖的里程。' : '本段里程来自两次总里程表读数之差。'}起止时间为观测范围，实际驾驶时间未知。</Hint>}
-      {displayMap && (first ? <AmapView lat={first.lat} lon={first.lon} height={recordMapHeight} route={route} selectedAt={selectedAt} onRouteSelect={selectSample} /> :
+      {displayMap && (first ? <AmapView lat={active && last ? last.lat : first.lat} lon={active && last ? last.lon : first.lon} height={recordMapHeight} route={route} live={active} selectedAt={selectedAt} onRouteSelect={selectSample} /> :
         <div className="amap-view trip-map-placeholder" style={{ height: recordMapHeight }} role="status"><Icon name="map" size={22} />
           {loading ? '正在读取行程…' : routePending ? '正在读取 HA 轨迹…' : '暂无可用轨迹'}
         </div>)}
@@ -696,17 +697,20 @@ export function RecordsSource() {
     : m.background.supported ? '选择后自动开启手机后台记录' : '';
   return <><AppBar title="记录与数据源" back="/records" sub="行程与充电记录的来源" /><div className="page no-nav">
     <Section title="选择数据源">{sources.filter(([key]) => key !== 'hybrid' || m.mode !== 'ha').map(([key, label, note]) => {
-      const badge = key === defaultRecordSource ? '默认' : key === 'ha' ? '推荐' : '';
-      const description = phoneAction && (key === 'phone' || key === 'hybrid')
+      const disabled = !m.phoneRecordingAvailable && sourceUsesPhone(key);
+      const badge = disabled ? '无法使用' : key === defaultRecordSource ? '默认' : key === 'ha' ? '推荐' : '';
+      const description = disabled ? harmonyPhoneRecordingIssue : phoneAction && sourceUsesPhone(key)
         ? phoneAction + (key === 'hybrid' ? '，与同车 HA 行程合并。' : '。') : note;
-      return <button type="button" key={key} className={'source-opt' + (key === m.source ? ' on' : '')} aria-pressed={key === m.source}
+      return <button type="button" key={key} className={'source-opt' + (key === m.source ? ' on' : '')} aria-pressed={key === m.source} disabled={disabled}
         onClick={() => { m.selectRecordSource(key); if (key === 'ha' || key === 'hybrid' && m.mode === 'cloud' && !m.ha.connected) navigate('/ha'); }}>
         <span className="radio" /><span className="so-body"><b>{label}</b><small>{description}</small></span>{badge && <span className="pill">{badge}</span>}</button>;
-    })}</Section>
+    })}{m.phoneRecordingAvailable && <p className="tiny muted">使用手机记录（含 HA 同步）会持续查询车况，可能加快手机耗电。</p>}</Section>
     {m.usesPhone && (m.manualTrip.available ? <ManualTripCard settings /> : <Section title={ios ? '后台记录' : '后台常驻'}><p className="tiny muted" role="status">{m.mode !== 'cloud' ? '登录零跑账号后可采集车辆上报。' :
       iosRecording ? (m.expired ? '登录已过期，请重新登录。' : '需要选择有里程授权的车辆。') :
       m.background.active ? '手机后台记录已启动。' : m.background.busy ? '正在切换后台记录…' :
-        m.background.notice || (m.background.supported ? '手机后台记录未运行。重新选择手机数据源可开启。' : '此平台在应用前台时查询车况。')}</p>
+        m.background.notice || (m.background.supported ? '手机后台记录未运行。' : '此平台在应用前台时查询车况。')}</p>
+      {m.background.supported && !m.background.active && m.mode === 'cloud' && !m.expired && m.canSee('mileage') &&
+        <button className="btn accent sm" disabled={m.background.busy} onClick={() => void m.background.setActive(true)}>继续记录</button>}
       <Link className="btn secondary sm" to="/background-guide">{ios ? '查看 iPhone 后台记录指南' : '打开后台常驻设置'}</Link></Section>)}
     {m.usesHA && <Section title="Home Assistant"><p className="tiny muted">{!m.ha.connected || m.ha.expired ? '未连接' :
       m.source === 'hybrid' && m.ha.error ? '等待连接 HA · 手机继续记录' : '已连接'}</p>

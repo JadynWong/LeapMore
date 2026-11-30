@@ -1,4 +1,4 @@
-import { numberOf } from './measurements';
+import { haTripRange, localDay, numberOf, position } from './measurements';
 import type { Charge, MetricSample, Point, TrackSample, Trip } from './measurements';
 import type { EnergyDay } from '../types';
 import type { HAConfig } from './schema';
@@ -34,6 +34,7 @@ function asTrip(raw: Row): Trip | null {
     energyKwh: energy(raw.energy_kwh), efficiency: energy(raw.efficiency), avgSpeedKmh: energy(raw.avg_speed_kmh), pointCount,
     gap: approximate || !pointCount || raw.track_dropped === true, complete: !approximate && end !== null && distanceKm !== null, route: [], speeds: [],
     socStart: socOf(raw.start_soc), socEnd: socOf(raw.end_soc), reconstructed: raw.reconstructed === true,
+    ...haTripRange(raw, end !== null),
     startOdometerKm: energy(raw.start_odo), endOdometerKm: energy(raw.end_odo) };
 }
 
@@ -130,7 +131,8 @@ export async function syncLedger(config: HAConfig, vin: string, signal: AbortSig
   const activeRow = tripsRead && travel.status === 'fulfilled' && travel.value.active && typeof travel.value.active === 'object'
     ? travel.value.active as Row : null;
   const trip = activeRow && asTrip(activeRow);
-  const activeTrip = trip;
+  const origin = trip && activeRow && position(numberOf(activeRow.start_lat), numberOf(activeRow.start_lon), trip.startedAt, 'wgs84');
+  const activeTrip = trip && origin ? { ...trip, route: [origin] } : trip;
   const charges = charging.status === 'fulfilled' ? charging.value : prior?.charges ?? [];
   const result = { trips, charges, lastSync: tripsRead || chargesRead ? Date.now() : prior?.lastSync ?? 0 };
   signal.throwIfAborted();
@@ -180,12 +182,15 @@ export async function haTripTrack(config: HAConfig, vehicle: string, tripId: str
 }
 
 export async function haEnergy(config: HAConfig, vehicle: string, days: number, signal: AbortSignal) {
-  const result = await vehicleLedger<{ vin: string; days: unknown; pending?: number; fuel_average?: unknown }>(config, vehicle, 'energy/daily', { days: Math.min(31, Math.max(14, days)) }, signal);
+  const result = await vehicleLedger<{ vin: string; days: unknown; pending?: number; fuel_average?: unknown; time_zone?: string }>(config, vehicle, 'energy/daily', { days: Math.min(31, Math.max(14, days)) }, signal);
   if (!result || !Array.isArray(result.days)) return null;
   const daily: EnergyDay[] = rows(result.days).flatMap(row => {
     const km = energy(row.km), kwh = energy(row.kwh);
+    const drive = energy(row.drv), climate = energy(row.ac), other = energy(row.oth);
+    const composition = row.kwh_src !== 'trip' && drive !== null && climate !== null && other !== null
+      ? { drive, climate, other } : undefined;
     return typeof row.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.day) ? [{ day: row.day, km, kwh,
-      efficiency: km !== null && km > 0 && kwh !== null ? kwh * 100 / km : null }] : [];
+      composition, efficiency: km !== null && km > 0 && kwh !== null ? kwh * 100 / km : null }] : [];
   }).sort((a, b) => a.day.localeCompare(b.day));
   const last = Date.parse(daily.at(-1)?.day ?? '');
   const monday = last - (new Date(last).getUTCDay() + 6) % 7 * 86_400_000;
@@ -194,6 +199,15 @@ export async function haEnergy(config: HAConfig, vehicle: string, days: number, 
     const values = parts.map(row => energy(row[field]));
     return values.some(v => v !== null) ? values.reduce<number>((s, v) => s + (v ?? 0), 0) : null;
   };
-  return { daily: daily.slice(-days), pending: energy(result.pending) ?? 0, fuel: energy(result.fuel_average),
+  let today = localDay(Date.now());
+  let timeZone: string | undefined;
+  if (result.time_zone) {
+    try {
+      today = new Intl.DateTimeFormat('sv-SE', { timeZone: result.time_zone }).format(Date.now());
+      timeZone = result.time_zone;
+    }
+    catch { /* Older integrations may omit a usable time zone. */ }
+  }
+  return { daily: daily.slice(-days), today, timeZone, pending: energy(result.pending) ?? 0, fuel: energy(result.fuel_average),
     breakdown: { drive: sum('drv'), climate: sum('ac'), other: sum('oth') } };
 }

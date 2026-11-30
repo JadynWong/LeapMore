@@ -8,27 +8,35 @@ import { browser, wait } from './cdp.mjs';
 
 const base = process.env.LEAPMORE_DEMO_ORIGIN ?? 'http://127.0.0.1:5175/';
 const origin = new URL(base).origin;
-const vehicle = { carId: 'fixture-car', vin: 'LFB1A2B3C4D000001', nickName: '本地验收车辆', seriesName: 'C10' };
+const vehicle = { carId: 'fixture-car', vin: 'LFB1A2B3C4D000001', nickName: '本地验收车辆', seriesName: 'C10', carType: 'C10', year: 2026 };
 const secondVehicle = { carId: 'fixture-second', vin: 'FIXTURE0054321', nickName: '第二辆验收车辆', seriesName: 'C11' };
 const access = 'local-session-test-account';
 const requests = { sms: 0, signIn: 0, exchange: 0 };
 const verifiedPins = [];
 const remoteWrites = [];
 let pinCode = 0, commandStatus = 'pending', commandHttpStatus = 200, gear = 0;
+let lockQuery;
+let chargeCommandResult;
 let t03 = '', routeRequests = 0, regionReads = 0;
 const carHosts = ['appuser.leapmotor.cn', 'app-gw-global-master.leapmotor.com', 'appgateway.leapmotor.com'];
 const marketHosts = ['www-app.leapmotor.com', 'apptec.leapmotor.cn', 'ueapp.oss-cn-hangzhou.aliyuncs.com', 'carod-center.leapmotor.cn', 'ueapp-oss-static.leapmotor.com'];
 let searchCity, searchLocation;
+const reverseLookups = [];
 const amapAddress = '上海市浦东新区锦绣路100号验收车位';
 const hybridHA = process.env.LEAPMORE_HYBRID_HA_TEST_ORIGIN;
 const greenRender = 'https://ueapp-oss-static.leapmotor.com/fixture-green.png';
 const blueRender = 'https://ueapp-oss-static.leapmotor.com/fixture-blue.png';
 const whiteRender = 'https://ueapp-oss-static.leapmotor.com/fixture-white.png';
 const ownerPicture = 'https://ueapp-oss-static.leapmotor.com/fixture-owner.png';
+const legacyPicture = 'https://ueapp-oss-static.leapmotor.com/fixture-legacy.png';
 const marketReads = [];
+let catalogReads = 0;
+let legacyPictureReads = 0;
 const nonce = Buffer.alloc(16, 11).toString('base64url');
 let moduleRights = '100,200,300,400';
-let boundOwner = false, sentrySignal = 0;
+const defaultCommandRights = '110,120,130,161,170,171,180,192,193,230,240,301,320,360,361,370,440';
+let commandRights = defaultCommandRights;
+let boundOwner = false, sentrySignal = 0, sentryAbilities;
 let preparationPlans = [];
 let includeSecondVehicle = false;
 const viewer = new URL('../public/car3d-demo/', import.meta.url);
@@ -63,10 +71,13 @@ async function open() {
   tab.on('Fetch.requestPaused', ({ request, requestId }) => {
     const url = new URL(request.url), path = url.pathname;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key.toLowerCase(), value]));
-    let data = {}, status = 200, code, binary, payload, contentType;
+    let data = {}, status = 200, code, binary, payload, contentType, replyDelay = 0;
     if (request.method === 'OPTIONS') status = 204;
     else if (rejectSession && ['/signal/info/query', '/account/v1/login', '/appuseroperate/getnewtoken'].some(suffix => path.endsWith(suffix))) code = 302002004;
-    else if (url.hostname === 'restapi.amap.com' && path.endsWith('/regeo')) payload = { status:'1', regeocode:{ formatted_address:amapAddress, addressComponent:{citycode:'021'} } };
+    else if (url.hostname === 'restapi.amap.com' && path.endsWith('/regeo')) {
+      reverseLookups.push(url.searchParams.get('location'));
+      payload = { status:'1', regeocode:{ formatted_address:amapAddress, addressComponent:{citycode:'021'} } };
+    }
     else if (url.hostname === 'restapi.amap.com' && path.endsWith('/around')) payload = {status:'1', pois:[{
       id:'nearby', name:'验收附近车站', cityname:'上海市', adname:'浦东新区', location:'121.471,31.231' }]};
     else if (url.hostname === 'restapi.amap.com' && path.endsWith('/inputtips')) {
@@ -83,7 +94,7 @@ async function open() {
       requests.exchange++;
       data = { accessToken: carToken(requests.exchange), signParam: { r2: nonce, r3: nonce }, tokenExpireTime: requests.exchange === 1 ? 1 : 7200 };
     } else if (path.endsWith('/v1/vehicle/list')) data = { [boundOwner ? 'bindcars' : 'sharedcars']: [
-      { ...vehicle, ...(t03 ? { carType: 'T03', seriesName: 'T03' } : {}), moduleRights, rightList: '110,161,170,360,361,400' },
+      { ...vehicle, ...(t03 ? { carType: 'T03', seriesName: 'T03' } : {}), moduleRights, rightList: commandRights, abilities: sentryAbilities ?? vehicle.abilities },
       ...(includeSecondVehicle ? [{ ...secondVehicle, moduleRights }] : []),
     ] };
     else if (path.endsWith('/v1/vehicle/getCarRoute')) {
@@ -101,6 +112,10 @@ async function open() {
       data = JSON.stringify({ controls: url.searchParams.get('cmdid') === '361' ? preparationPlans : preheatPlans });
     }
     else if (path.endsWith('/signal/info/query')) {
+      if (lockQuery?.sent && lockQuery.delayTelemetry) {
+        lockQuery.telemetryStarted = true;
+        replyDelay = lockQuery.delayTelemetry;
+      }
       if (t03) {
         assert.equal(headers.cartype, 'T03');
         if (t03 === 'numbered') {
@@ -137,9 +152,14 @@ async function open() {
       assert.equal(headers.sign, sign);
       assert.equal(headers.digest, sign);
       remoteWrites.push([form.get('cmdid'), JSON.parse(form.get('state'))]);
+      if (form.get('cmdid') === '400') sentrySignal = JSON.parse(form.get('state')).value === 'on' ? 1 : 0;
       if (form.get('cmdid') === '361') preparationPlans = JSON.parse(form.get('state')).controls;
       if (form.get('cmdid') === '161') preheatPlans = JSON.parse(form.get('state')).controls;
       data = 'mock-command-id';
+      if (form.get('cmdid') === '110' && lockQuery) {
+        lockQuery.sent = true;
+        data = lockQuery.event ? { eventId: lockQuery.id } : lockQuery.id;
+      }
       status = commandHttpStatus;
     } else if (path.endsWith('/healthyCharging/control')) {
       const form = new URLSearchParams(request.postData);
@@ -147,8 +167,23 @@ async function open() {
       assert.equal(form.get('oppwd'), verifiedPins.at(-1));
       remoteWrites.push(['healthyCharging', form.get('state')]);
     } else if (path.endsWith('/appremotectl/query')) {
-      assert.equal(url.searchParams.get('msgID'), 'mock-command-id');
-      data = { status: commandStatus };
+      const id = url.searchParams.get('msgID');
+      if (lockQuery && id === lockQuery.id) {
+        const regional = path.startsWith('/app/app-control-service/');
+        lockQuery.polls.push(regional ? 'regional' : 'owner');
+        if (regional) {
+          const { signStr, ...query } = Object.fromEntries(url.searchParams);
+          assert.equal(headers['xfx-cdn-cross-node'], access);
+          assert.equal(query.deviceID, headers.deviceid);
+          const signed = { ...query, token: access };
+          assert.equal(signStr, createHash('md5').update(Object.keys(signed).sort().map(key => signed[key]).join('')).digest('hex').slice(8, 24));
+        }
+        if (lockQuery.ownerOnly && regional) status = 404;
+        data = lockQuery.result;
+      } else {
+        assert.equal(id, 'mock-command-id');
+        data = chargeCommandResult ?? { status: commandStatus };
+      }
     }
     else if (path.endsWith('/charge/daily/detail/page')) {
       const payload = JSON.parse(request.postData);
@@ -175,12 +210,16 @@ async function open() {
       fuelRequests.push(url.searchParams.get('carvin'));
       data = { oc100km: 6.2 };
     }
-    else if (path.endsWith('/love_car_default_header.txt')) payload = { carIntroduction: [{ carName: 'C10',
-      actionButtons: [{ jumpUrl: 'https://www-app.leapmotor.cn/configuration-v4.html?carCode=fixture-C10' }] }] };
+    else if (path.endsWith('/love_car_default_header.txt')) {
+      catalogReads++;
+      payload = { carIntroduction: [{ carName: 'C10',
+        actionButtons: [{ jumpUrl: 'https://www-app.leapmotor.cn/configuration-v4.html?carCode=fixture-C10' }] }] };
+    }
     else if (path === '/mallResourceConfig/getByCode') {
       const code = url.searchParams.get('code');
-      assert.ok(['fixture-C10', 'C11', '2021C10', '2022C10'].includes(code));
-      data = code === '2021C10' ? null : { carType: code === '2022C10' ? 'historical-exact' : code === 'C11' ? 'c11-mall-type' : 'c10-mall-type' };
+      assert.ok(['fixture-C10', 'C10', 'C11', '2021C10', '2022C10', '2024C10', '2026C10'].includes(code));
+      data = ['2021C10','2024C10'].includes(code) ? null : { carType: code === '2022C10' ? 'historical-exact' :
+        code === 'C10' ? 'c10-archive' : code === 'C11' ? 'c11-mall-type' : 'c10-mall-type' };
     }
     else if (path.endsWith('/resourceConfig/getByCode') || path.endsWith('/getSaleVehicleEdition') || path.endsWith('/getVehicleConfig')) data = null;
     else if (path.includes('/getVehicleModelSeatList') && url.searchParams.get('carType') === 'historical-exact') {
@@ -190,6 +229,11 @@ async function open() {
       ] } : [];
     }
     else if (path.includes('/getVehicleModelSeatList') && url.searchParams.get('carType') === 'c11-mall-type') data = [];
+    else if (path.includes('/getVehicleModelSeatList') && url.searchParams.get('carType') === 'c10-archive') {
+      data = path.endsWith('V4') ? { modelList: [] } : [{ pureEVList: [
+        { carModel: 'c10-legacy', vehicleYear: '2024款', vehicleModel: '测试舒享版' },
+      ] }];
+    }
     else if (path.endsWith('/getVehicleModelSeatListV4')) {
       assert.equal(url.searchParams.get('carType'), 'c10-mall-type');
       assert.equal(url.searchParams.get('platform'), '3');
@@ -198,9 +242,7 @@ async function open() {
         { carModel: 'c10-reev', vehicleYear: 2026, vehicleModel: '测试长续航版', vehicleSpecs: '增程' },
       ] };
     }
-    else if (path.endsWith('/getVehicleModelSeatList')) data = [{ pureModelList: [
-      { carModel: 'c10-legacy', vehicleYear: 2024, vehicleModel: '测试舒享版' },
-    ] }];
+    else if (path.endsWith('/getVehicleModelSeatList')) data = [];
     else if (path.endsWith('/getVehicleProductConfigV4') || path.endsWith('/getVehicleProductConfig')) {
       const type = url.searchParams.get('carType');
       marketReads.push(type);
@@ -218,10 +260,10 @@ async function open() {
       if (!t03 && url.searchParams.get('vin') === vehicle.vin) assert.equal(headers.cartype, 'C10');
       assert.equal(url.searchParams.has('year'), false);
       data = zip
-      ? { modelType: 3, h5Key: 'viewer', srcKey: 'model', modelParam: { carType: 'C10', year: 2026, carTypeCode: '605激光雷达版', colorCode: 2 } }
-      : url.searchParams.has('deviceID') ? { modelParam: {}, h5Key: '', srcKey: '' } : { modelType: 2, modelVersion: '1.0', srcKey: '2d-only' };
+      ? { modelType: 3, shareBindUrl: ownerPicture, h5Key: 'viewer', srcKey: 'model', modelParam: { carType: 'C10', year: 2026, carTypeCode: '605激光雷达版', colorCode: 2 } }
+      : url.searchParams.has('deviceID') ? { modelParam: {}, h5Key: '', srcKey: '' } : { modelType: 2, modelVersion: '1.0', srcKey: '2d-only', imageUrl: ownerPicture };
     }
-    else if (path.endsWith('/carpicture/key')) data = { picUrl: ownerPicture };
+    else if (path.endsWith('/carpicture/key')) { legacyPictureReads++; data = { picUrl: legacyPicture }; }
     else if (path.endsWith('/carpicture/key/package') && zip) binary = zip[url.searchParams.get('key')];
     else status = 404;
     const responseHeaders = [
@@ -229,12 +271,13 @@ async function open() {
       { name: 'Access-Control-Allow-Headers', value: headers['access-control-request-headers'] ?? '*' },
       { name: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' },
     ];
-    void tab.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders,
+    const reply = () => void tab.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders,
       ...(status !== 204 ? { body: binary ?? Buffer.from(JSON.stringify(payload ?? { code: code ?? (status === 200 ? 0 : status), data })).toString('base64') } : {}),
     }).catch(error => {
       // Navigating away can cancel a paused request before CDP delivers the fixture.
       if (error.message !== 'Invalid InterceptionId.') tab.errors.push(error.message);
     });
+    if (replyDelay) setTimeout(reply, replyDelay); else reply();
   });
   await tab.send('Fetch.enable', { patterns: [...carHosts, ...marketHosts, 'restapi.amap.com'].map(host => ({ urlPattern: 'https://' + host + '/*' })) });
   return tab;
@@ -353,16 +396,20 @@ try {
   assert.equal(remoteWrites.length, 0);
   await click(tab, '关闭');
   gear = 0;
+  lockQuery = { id: 'owner-lock-id', ownerOnly: true, result: 0, polls: [], delayTelemetry: 3_000 };
   await tab.click(lockButton);
   await confirmControl();
   await text(tab, /云端已受理/);
   assert.deepEqual(remoteWrites, [['110', { value: 'lock' }]]);
   await text(tab, /等待车辆确认/);
-  commandStatus = 'success';
-  await text(tab, /操作成功 · 车端已确认/);
+  for (let i = 0; i < 25 && !lockQuery.telemetryStarted; i++) await wait(80);
+  assert.equal(lockQuery.telemetryStarted, true);
+  lockQuery.result = 1;
+  await text(tab, /已上锁 · 车端已确认/, 2_300);
+  assert.deepEqual(lockQuery.polls, ['regional', 'owner', 'owner']);
   assert.equal(await tab.run('document.querySelector(".hero-lock .lock-state span").textContent'), '车门已锁');
   assert.equal(openings[1298], 0);
-  commandStatus = 'pending';
+  lockQuery = undefined;
   await until(tab, '!document.querySelector("dialog[open]")');
   openings[1298] = 1;
   reportedAt = Date.now() + 1;
@@ -386,6 +433,31 @@ try {
   await tab.click(lockButton);
   await text(tab, /使用本机保存的操作密码/);
   await click(tab, '取消');
+  openings[1298] = true;
+  reportedAt = Date.now();
+  await tab.click('[aria-label="刷新"]');
+  await until(tab, 'document.querySelector(".hero-lock .lock-state span")?.textContent === "车门已锁"');
+  await until(tab, `!document.querySelector(${JSON.stringify(lockButton)})?.disabled && !document.querySelector('dialog[open]')`);
+  lockQuery = { id: 'event-unlock-id', event: true, result: { state: 0 }, polls: [] };
+  const writesBeforeUnlock = remoteWrites.length;
+  await tab.click(lockButton);
+  await text(tab, /使用本机保存的操作密码/);
+  await click(tab, '确认发送');
+  await text(tab, /车门指令已发送，车辆待确认/);
+  await until(tab, '!document.querySelector("dialog[open]")');
+  assert.equal(await tab.run(`document.querySelector(${JSON.stringify(lockButton)}).disabled`), true);
+  await tab.click(lockButton);
+  assert.deepEqual(remoteWrites.slice(writesBeforeUnlock), [['110', { value: 'unlock' }]]);
+  await tab.run('location.hash="/charging"');
+  await text(tab, /车门指令已发送，车辆待确认/);
+  lockQuery.result = { state: '1' };
+  await text(tab, /已解锁 · 车端已确认/, 5_500);
+  assert.ok(lockQuery.polls.length > 1 && lockQuery.polls.every(route => route === 'regional'));
+  lockQuery = undefined;
+  await tab.run('location.hash="/home"');
+  await until(tab, '!!document.querySelector(".lock-open-status")');
+  openings[1298] = 0;
+  reportedAt = Date.now();
   await tab.run('location.hash="/operation-pin"');
   await text(tab, /发送前验证/);
   assert.deepEqual(await tab.run('[...document.querySelectorAll(".source-opt b")].map(el=>el.textContent)'), ['直接确认', '每次验证', '发送前不确认']);
@@ -467,9 +539,12 @@ try {
   assert.deepEqual(await tab.run('Array.from(document.querySelectorAll(".home-entries .entry-title"),e=>e.textContent)'), ['充电', '胎压', '控制', '外观']);
   await tab.click('.home-entries a[href="#/control"]');
   await text(tab, /车辆控制/);
-  assert.equal(await tab.run("document.querySelectorAll('.vehicle-controls button[aria-disabled=true]').length"), 4);
-  await tab.click('[aria-label="哨兵模式"]');
-  await text(tab, /正在施工/);
+  assert.equal(await tab.run("document.querySelectorAll('.vehicle-controls button[aria-disabled=true]').length"), 3);
+  const sentrySwitch = '[role="switch"][aria-label="哨兵模式"]';
+  const sentryButton = 'document.querySelector(' + JSON.stringify(sentrySwitch) + ')';
+  assert.ok(await tab.run('!' + sentryButton));
+  await tab.run('location.hash="/vehicle-manage"');
+  await text(tab, /授权账号/);
   await tab.run('location.hash="/control/straight"');
   await until(tab, "location.hash === '#/control'");
   const beforeSpecial = remoteWrites.length;
@@ -479,12 +554,20 @@ try {
     try { await client.sendCommand('fixture-car', {kind:'sentry',on:true}, '654321', new AbortController().signal, () => {}); return 'ok'; }
     catch (error) { return error.message; }
   })()`);
-  assert.match(await sentryAttempt(), /主账号/);
-  assert.equal(remoteWrites.length, beforeSpecial);
+  sentryAbilities = '50';
+  commandRights += ',400';
+  assert.match(await sentryAttempt(), /仅绑定车主/);
   boundOwner = true;
-  assert.equal(await sentryAttempt(), 'ok');
-  assert.deepEqual(remoteWrites.at(-1), ['400', {value:'on'}]);
+  sentryAbilities = ['12'];
+  assert.match(await sentryAttempt(), /未确认车辆支持哨兵模式/);
+  sentryAbilities = ['50'];
+  sentrySignal = undefined;
+  assert.match(await sentryAttempt(), /哨兵状态待确认/);
+  assert.equal(remoteWrites.length, beforeSpecial);
   boundOwner = false;
+  sentrySignal = 0;
+  sentryAbilities = undefined;
+  commandRights = defaultCommandRights;
   commandStatus = 'success';
   await click(tab, '日常通勤');
   await until(tab, '!!document.querySelector("dialog [aria-label=零跑操作密码]")');
@@ -517,6 +600,8 @@ try {
   await tab.run('location.hash="/control"');
   await text(tab, /管理预设/);
   await click(tab, '冬日温暖');
+  await until(tab, '!!document.querySelector("dialog [aria-label=零跑操作密码]")');
+  await click(tab, '取消');
   await tab.click('.schedule-entry button');
   await text(tab, /暂无预约备车/);
   await click(tab, '添加预约');
@@ -542,7 +627,7 @@ try {
   await until(tab, '!!document.querySelector(".climate-page")');
   const heaters = () => tab.run('[...document.querySelectorAll(".climate-page [role=switch]")].map(el => [el.getAttribute("aria-label"), el.getAttribute("aria-checked")])');
   assert.deepEqual(await heaters(), []);
-  assert.equal(await tab.run('!!document.querySelector(".climate-seats")'), false);
+  assert.equal(await tab.run('!!document.querySelector(".cabin-seat")'), false);
   await tab.run('location.hash="/home"');
   await until(tab, '!!document.querySelector(".hero-tools button:not(:disabled)")');
   await tab.click('[aria-label="刷新"]');
@@ -560,7 +645,7 @@ try {
   await tab.click('[aria-label="刷新"]');
   await text(tab, /73%/);
   assert.deepEqual(await quickStates(), [
-    [false, '车门已锁', false], [false, '后备箱已关', false], [false, '车窗状态未知', false], [false, '遮阳帘已关', false],
+    [false, '车门已锁', false], [false, '后备箱已关', false], [false, '车窗状态未知', true], [false, '遮阳帘已关', false],
   ]);
   assert.equal(await tab.run('document.querySelector(".lock-open-status")'), null);
   assert.deepEqual(await tab.run(`(() => {
@@ -578,12 +663,25 @@ try {
   await text(tab, /23\.5\s*kWh/);
   await text(tab, /电池最低温\s*—\s*暂无记录/);
   assert.doesNotMatch(await tab.run('document.body.innerText'), /充电功率|采样|—%/);
+  const midnight = Date.parse(energyDay + 'T00:00:00+08:00');
+  const dayBefore = n => new Date(midnight + 8 * 3_600_000 - n * 86_400_000).toISOString().slice(0, 10);
+  const cacheKey = 'cloud-energy:fixture-account:fixture-car';
+  const previousEnergy = {
+    [dayBefore(1)]: { kwh: 1, fetched: midnight - 12 * 3_600_000 },
+    [dayBefore(2)]: { kwh: 32, fetched: midnight - 12 * 3_600_000 },
+  };
+  await tab.run(`import('/src/data/localDatabase.ts').then(db => db.saveDataset('${cacheKey}', ${JSON.stringify(previousEnergy)}))`);
   await tab.run('location.hash="/energy"');
   await text(tab, /21.3/);
   await text(tab, /40.0/);
   assert.deepEqual(await tab.run(`['totalDays','totalKm','totalKwh','monthKm'].map(key =>
     document.querySelector('[data-energy-card="'+key+'"] strong').textContent.trim())`), ['436','9598','1935.0','604.0 km']);
   assert.equal(await tab.run('document.querySelectorAll(".energy-page > .hint").length'), 0);
+  await until(tab, `import('/src/data/localDatabase.ts').then(async db =>
+    (await db.readDataset('${cacheKey}'))['${dayBefore(1)}']?.fetched >= ${midnight})`);
+  const finalized = await tab.run(`import('/src/data/localDatabase.ts').then(db => db.readDataset('${cacheKey}'))`);
+  assert.ok(Math.abs(finalized[dayBefore(1)].kwh - 10) < 1e-6);
+  assert.deepEqual(finalized[dayBefore(2)], previousEnergy[dayBefore(2)]);
   await tab.run('location.hash="/mine/appearance"');
   await text(tab, /浅色/);
   await click(tab, '深色');
@@ -591,6 +689,7 @@ try {
   await until(tab, '!!document.querySelector(".location-map .amap-view")');
   assert.equal(await tab.run('document.documentElement.dataset.theme'), 'dark');
   assert.equal(await tab.run('document.querySelector(".location-map .amap-view").dataset.mapStyle'), 'system');
+  await tab.click('[aria-label="地图设置"]');
   await tab.click('[aria-label="切换底图"]');
   await until(tab, '!!document.querySelector(\'.location-map .amap-view[data-map-style="vector"]\')');
   assert.equal(await tab.run('getComputedStyle(document.querySelector(".location-map .amap-tiles")).filter'), 'none');
@@ -609,6 +708,53 @@ try {
   await tab.click('.time-columns > div:last-child [data-value="37"]');
   await tab.click('.choice-sheet .confirm-btns .ghost');
   assert.equal(await tab.run('document.querySelector(".schedule-grid [aria-label=开始]").textContent'), '23:00');
+  const chargeAction = 'document.querySelector(".charging-status .charge-status-action")?.textContent.trim()';
+  async function sendChargeAction(label) {
+    await click(tab, label);
+    await until(tab, '!!document.querySelector(".confirm-sheet .confirm-btns button:last-child:not(:disabled), .confirm-sheet [aria-label=零跑操作密码]")');
+    if (await tab.run('!!document.querySelector(".confirm-sheet [aria-label=零跑操作密码]")')) await confirmControl();
+    else await click(tab, '确认发送');
+  }
+  async function reportCharging(state, fast, locked) {
+    reportedAt = Date.now();
+    recordSignals = { ...recordSignals, 1149: state, 47: fast ? 0 : 1, 1197: fast ? 1 : 0, 94: locked ? 1 : 0 };
+    await tab.run('location.hash="/home"');
+    await until(tab, '!!document.querySelector(".home-entries")');
+    await tab.click('[aria-label="刷新"]');
+    await until(tab, '!document.querySelector(\'[aria-label="刷新"]\').disabled');
+    await tab.run('location.hash="/charging"');
+  }
+  await reportCharging(2, true, false);
+  await text(tab, /充电完成/);
+  assert.equal(await tab.run(chargeAction), undefined, '直流快充结束后不显示交流枪解锁');
+  await reportCharging(2, false, true);
+  await until(tab, chargeAction + ' === "解锁充电枪"');
+  await reportCharging(1, false, true);
+  await until(tab, chargeAction + ' === "结束充电"');
+  chargeCommandResult = 1;
+  await sendChargeAction('结束充电');
+  await until(tab, '!!document.querySelector(".cmd-sheet")');
+  await wait(2200);
+  assert.deepEqual(remoteWrites.at(-1), ['193', { value: 'finish' }]);
+  await until(tab, chargeAction + ' === "结束充电"');
+  assert.doesNotMatch(await tab.run('document.querySelector(".cmd-sheet .cmd-status").textContent'), /操作成功/);
+  reportedAt = Date.now();
+  recordSignals = { ...recordSignals, 1149: 6 };
+  await until(tab, chargeAction + ' === "解锁充电枪"');
+  await until(tab, '!document.querySelector(".cmd-sheet")');
+  chargeCommandResult = 0;
+  await sendChargeAction('解锁充电枪');
+  await wait(2200);
+  assert.deepEqual(remoteWrites.at(-1), ['192', { operation: 'unlock' }]);
+  assert.doesNotMatch(await tab.run('document.querySelector(".cmd-sheet .cmd-status").textContent'), /操作成功/);
+  chargeCommandResult = 1;
+  await text(tab, /充电枪已解锁/);
+  await until(tab, '!document.querySelector(".cmd-sheet")');
+  await reportCharging(6, false, false);
+  await text(tab, /充电已暂停/);
+  assert.equal(await tab.run(chargeAction), undefined, '交流枪已解锁时隐藏解锁按钮');
+  chargeCommandResult = undefined;
+  recordSignals = { ...recordSignals, 1149: 0, 47: 0 };
   if (zip) {
     if (process.env.LEAPMORE_TEST_3D_DEBUG) {
       await tab.send('Log.enable'); await tab.send('Network.enable');
@@ -662,15 +808,31 @@ try {
   await until(tab, '!!document.querySelector(".appearance-tools [aria-label=切换静态图]")');
   const toStatic = await tab.run(`JSON.parse(localStorage.getItem('leapmore.visualMode')) !== '2d'`);
   if (toStatic) await tab.click('.appearance-tools [aria-label=切换静态图]');
+  await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(ownerPicture)}`);
+  assert.equal(catalogReads, 0);
+  assert.equal(legacyPictureReads, 0);
+  await click(tab, '商城选图');
   await until(tab, 'document.querySelector(".market-line [aria-label=版本]")?.textContent.includes("测试长续航版")');
   await click(tab, '查询商城车模');
   await text(tab, /测试绿/);
   await click(tab, '测试蓝');
   await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(blueRender)}`);
+  await click(tab, '自动获取');
+  await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(ownerPicture)}`);
+  assert.match(await tab.run("document.querySelector('.c3d-badge').textContent"), /VIN/);
+  await tab.run("document.querySelector('.c3d-stage img.static3d').dispatchEvent(new Event('error'))");
+  await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(legacyPicture)}`);
+  assert.equal(legacyPictureReads, 1);
+  await tab.run("document.querySelector('.c3d-stage img.static3d').dispatchEvent(new Event('error'))");
+  await text(tab, /原车图加载失败/);
+  await click(tab, '重新加载外观图');
+  await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(ownerPicture)}`);
+  await click(tab, '商城选图');
+  await until(tab, `document.querySelector('.c3d-stage img.static3d')?.currentSrc === ${JSON.stringify(blueRender)}`);
   assert.doesNotMatch(await tab.run('document.body.innerText'), /不可信图片/);
   assert.deepEqual(marketReads, ['c10-bev']);
   async function enterYear(year) {
-    await tab.click('[aria-label=年款]'); await fill(tab, '输入四位年份', year);
+    await tab.click('[aria-label=年款]'); await fill(tab, '输入年款', year);
     await tab.click('.choice-entry .btn');
   }
   await enterYear('2021');
@@ -680,8 +842,9 @@ try {
   await enterYear('2022');
   await text(tab, /历史款/);
   await click(tab, '查询商城车模');
-  await text(tab, /车型外观/);
-  await tab.click('[aria-label=年款]'); await tab.click('dialog[open] [data-value="2024"]');
+  await until(tab, `document.querySelector('[aria-label="商城车漆"]')?.textContent.includes("车型外观")`);
+  await enterYear('24');
+  await text(tab, /测试舒享版/);
   await click(tab, '查询商城车模');
   await text(tab, /经典白/);
   assert.deepEqual(marketReads, ['c10-bev', 'exact-only', 'exact-only', 'c10-legacy']);
@@ -698,6 +861,7 @@ try {
   })()`));
   await tab.reload();
   await text(tab, /73%/);
+  await until(tab, `document.querySelector('.home-model img.static3d')?.currentSrc === ${JSON.stringify(whiteRender)}`);
   assert.deepEqual(requests, { sms: 1, signIn: 1, exchange: 3 });
   assert.deepEqual(tab.errors, []);
   await tab.close();
@@ -715,7 +879,7 @@ try {
   assert.deepEqual(await badges(), ['必选', '未授权', '已授权', '未授权']);
   await tab.run('location.hash="/home"');
   await text(tab, /车辆控制未授权/);
-  assert.deepEqual((await quickStates()).map(item => item[2]), [false, true, true, true]);
+  assert.deepEqual((await quickStates()).map(item => item[2]), [false]);
   await tab.run('location.hash="/vehicle-access"');
   await text(tab, /刷新授权/);
   moduleRights = '100,200,300,400';
@@ -782,6 +946,7 @@ try {
   })()`), true);
   await tab.run('location.hash="/home"');
   await until(tab, '!!document.querySelector(".hero-tools button:not(:disabled)")');
+  const geocodesBeforeDriving = reverseLookups.length;
   const sampleStart = Math.max(Date.now() - 10_000, reportedAt + 1000);
   for (const [second, battery, speed, mileage, charging] of [
     [0, 80, 0, 100, false], [6, 80, 35, 100, false], [12, 78, 40, 103, false], [18, 78, 0, 105, false],
@@ -792,12 +957,30 @@ try {
     gear = charging ? null : speed ? 1 : 0;
     recordSignals = { 1318: mileage, 1319: charging ? null : speed, 1149: charging ? 1 : 0, 1197: 0, 47: charging ? 1 : 0,
       1177: 400, 1178: charging ? -16 : 0, 1182: charging ? -2.5 : -11 };
+    if (speed) recordSignals[2] = second === 6 ? 121.471 : 121.472;
     await until(tab, '!!document.querySelector(".hero-tools button:not(:disabled)")');
     await tab.click('[aria-label="刷新"]');
     await until(tab, `(async () => {
       const { readDataset } = await import('/src/data/localDatabase.ts');
       return (await readDataset('cloud-frames:fixture-account:fixture-car'))?.at(-1)?.at === ${reportedAt};
     })()`);
+    if (speed) {
+      await tab.run('location.hash="/location"');
+      await text(tab, new RegExp(speed + ' km/h'));
+      if (second === 6) {
+        await tab.run(`(async () => {
+          await (await import('/src/platform/secure.ts')).secureSet('amap-key', 'fixture-moving');
+          window.dispatchEvent(new Event('leapmore-amap-key-changed'));
+        })()`);
+        await until(tab, '!document.querySelector(".location-page").textContent.includes("未配置高德 Key")');
+      }
+      assert.equal(await tab.run("document.querySelector('.driving-notice a')?.getAttribute('href')"), '#/driving-lock');
+      assert.equal(reverseLookups.length, geocodesBeforeDriving);
+      if (second === 12) await tab.run(`(async () => {
+        await (await import('/src/platform/secure.ts')).secureRemove('amap-key');
+        window.dispatchEvent(new Event('leapmore-amap-key-changed'));
+      })()`);
+    }
     if ([6, 12, 28, 44].includes(second)) {
       const activeTab = charging ? 'charges' : 'trips';
       const otherTab = charging ? 'trips' : 'charges';
@@ -963,7 +1146,8 @@ try {
     const savedTrips = await visibleRows();
     await tab.run('location.hash="/records?tab=charges"');
     await until(tab, 'document.querySelectorAll(".trip-row[href*=same-charge]").length === 1');
-    assert.equal(await tab.run('document.querySelectorAll(".trip-row[href*=sampled-charge]").length'), 0);
+    const overlappingPhoneCharge = `.trip-row[href$="sampled-charge-${sampleStart + 28_000}"]`;
+    assert.equal(await tab.run(`document.querySelectorAll(${JSON.stringify(overlappingPhoneCharge)}).length`), 0);
     const savedCharges = await visibleRows();
     await tab.run(`location.hash="/trips/live-${sampleStart + 6000}"`);
     await until(tab, 'document.querySelector(".appbar .src-badge")?.textContent === "HA"');
@@ -1048,6 +1232,7 @@ try {
     await tab.click('.source-opt:first-of-type');
     await tab.run('location.hash="/records"');
   }
+  Object.assign(vehicle, { abilities: '21,22,32,43,67', seatLayout: 0 });
   await tab.reload();
   if (hybridHA) {
     await until(tab, '!!document.querySelector(".trip-row[href*=ledger-test]")');
@@ -1058,38 +1243,86 @@ try {
   }
   await tab.run('location.hash="/home"');
   await until(tab, '!!document.querySelector(".hero-tools button:not(:disabled)")');
+  const previousCabinSignals = recordSignals;
+  recordSignals = { ...recordSignals, 1879: 0, 1880: 1, 3727: 0, 2119: 1, isRightRearSeatFold: true, 10709: 1, 10708: 0, 10707: -2, 11184: 0, 11183: 1, 11182: 8 };
   recordSignals = { ...recordSignals, 1816: 0, 1624: 15, 49: 0, 50: 1, 2100: 0, 1349: 31, 2183: 0, 2184: '23.5' };
   reportedAt += 1000;
   await tab.click('[aria-label="刷新"]');
   await text(tab, /车况已更新/);
   await until(tab, 'document.querySelector(".home .temp-target")?.textContent === "23.5℃"');
   await tab.run('location.hash="/climate"');
-  await until(tab, 'document.querySelectorAll(".climate-page [role=switch]").length === 2');
-  assert.deepEqual(await heaters(), [['方向盘加热', 'false'], ['后视镜加热', 'true']]);
-  assert.equal(await tab.run('!!document.querySelector(".climate-seats [aria-label=通风]")'), false);
-  for (const [label, expected, signalId, reading] of [
-    ['方向盘加热', ['320', { level:'2' }], 1816, 2], ['后视镜加热', ['440', { value:'1' }], 50, 0],
-  ]) {
-    commandStatus = 'pending';
-    await tab.click(`[role=switch][aria-label="${label}"]`);
-    await confirmControl();
-    await text(tab, /云端已受理/);
-    assert.deepEqual(remoteWrites.at(-1), expected);
-    recordSignals[signalId] = reading;
-    reportedAt += 1000;
-    commandStatus = 'success';
-    await text(tab, /操作成功 · 车端已确认/);
-    await until(tab, '!document.querySelector("dialog[open]")');
+  await until(tab, 'document.querySelectorAll(".climate-page [role=switch]").length === 3');
+  assert.deepEqual(await heaters(), [['左后视镜加热', 'true'], ['方向盘加热', 'false'], ['右后视镜加热', 'true']]);
+  assert.equal(await tab.run('!!document.querySelector(".cabin-seat [aria-label=主驾座椅通风]")'), false);
+  assert.deepEqual(await tab.run(`(() => {
+    const map = document.querySelector('.cabin-map'), buttons = s => map.querySelector('[aria-label="' + s + '"]');
+    return [map.dataset.lastRow, map.dataset.layout, buttons('二排左侧座椅加热').disabled, buttons('二排左侧座椅通风').disabled,
+      buttons('二排右侧座椅加热').disabled, buttons('二排右侧座椅通风').textContent, !!buttons('三排左侧座椅加热')];
+  })()`), ['2','two',false,false,true,'—',false]);
+  const writesBeforeFridges = remoteWrites.length;
+  for (const [name, reading, temperature] of [['前排车载冰箱', '制冷中', '-2 ℃'], ['后排车载冰箱', '已关闭', '8 ℃']]) {
+    await tab.click('.cabin-fridge[aria-label="' + name + '"]');
+    await until(tab, '!!document.querySelector("dialog[open] .fridge-readings")');
+    assert.deepEqual(await tab.run('[...document.querySelectorAll("dialog[open] .fridge-readings dd")].map(el => el.textContent)'), [reading, temperature]);
+    assert.equal(await tab.run('document.querySelectorAll("dialog[open] button").length'), 1);
+    await tab.click('dialog[open] [aria-label="关闭"]');
   }
-  assert.deepEqual(await heaters(), [['方向盘加热', 'true'], ['后视镜加热', 'false']]);
+  assert.equal(remoteWrites.length, writesBeforeFridges);
+  const rearHeat = '[aria-label="二排左侧座椅加热"]';
+  for (let i = 0; i < 3; i++) await tab.click(rearHeat);
+  await tab.click('[aria-label="方向盘加热"]');
+  await tab.click('[aria-label="右后视镜加热"]');
+  assert.equal(await tab.run('document.querySelector("dialog[open]") === null'), true);
+  assert.equal(await tab.run('document.querySelector(' + JSON.stringify(rearHeat) + ').dataset.level'), '3');
+  assert.equal(remoteWrites.length, writesBeforeFridges);
+  async function expectWrite(count, expected) {
+    for (let i = 0; i < 100 && remoteWrites.length < writesBeforeFridges + count; i++) await wait(125);
+    assert.deepEqual(remoteWrites.slice(writesBeforeFridges + count - 1), [expected]);
+  }
+  await click(tab, '发送座舱设置');
+  await confirmControl();
+  await expectWrite(1, ['301', { position: 'left_rear', level: '3' }]);
+  commandStatus = 'success';
+  await wait(900);
+  assert.equal(remoteWrites.length, writesBeforeFridges + 1, '后排需要新车况确认才继续');
+  recordSignals[1879] = 3;
+  reportedAt = Math.max(Date.now(), reportedAt + 1000);
+  await expectWrite(2, ['320', { level: '2' }]);
+  commandStatus = 'failed';
+  await text(tab, /已完成 1\/3.*方向盘加热/);
+  await until(tab, '!!document.querySelector(".cmd-sheet[data-step=failed]")');
+  await tab.click('.cmd-sheet button');
+  assert.equal(await tab.run('document.querySelectorAll(".cabin-level[data-pending]").length'), 0);
+  assert.equal(remoteWrites.length, writesBeforeFridges + 2);
+  commandStatus = 'pending';
+  await click(tab, '发送座舱设置');
+  await confirmControl();
+  await expectWrite(3, ['320', { level: '2' }]);
+  recordSignals[1816] = 2;
+  reportedAt = Math.max(Date.now(), reportedAt + 1000);
+  await expectWrite(4, ['440', { value: '1' }]);
+  recordSignals[50] = 0;
+  reportedAt = Math.max(Date.now(), reportedAt + 1000);
+  commandStatus = 'success';
+  await text(tab, /操作成功 · 车端已确认/);
+  await until(tab, '!document.querySelector("dialog[open]")');
+  assert.equal(await tab.run('!!document.querySelector(".climate-send")'), false);
+  assert.deepEqual(await heaters(), [['左后视镜加热', 'false'], ['方向盘加热', 'true'], ['右后视镜加热', 'false']]);
   commandStatus = 'pending';
   assert.equal(await tab.run('document.querySelector(".climate-target").textContent'), '23.5℃');
   await tab.click('[aria-label="提高目标温度"]');
+  await click(tab, '制热');
+  await tab.run(`(() => { const input = document.querySelector('input[type=range][aria-label=风量]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '5');
+    input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await click(tab, '发送空调设置');
   await confirmControl();
   await text(tab, /云端已受理/);
   assert.equal(remoteWrites.at(-1)[1].temperature, '24.5');
-  Object.assign(recordSignals, { 1938: 1, 2183: '24.5', 1941: 3 });
+  assert.equal(remoteWrites.at(-1)[1].operate, 'manual');
+  assert.equal(remoteWrites.at(-1)[1].mode, 'hot');
+  assert.equal(remoteWrites.at(-1)[1].windlevel, 5);
+  Object.assign(recordSignals, { 1938: 1, 2183: '24.5', 1941: 5, 3713: 3 });
   reportedAt += 1000;
   commandStatus = 'success';
   await text(tab, /操作成功 · 车端已确认/);
@@ -1097,6 +1330,12 @@ try {
   await tab.run('location.hash="/home"');
   await until(tab, 'document.querySelector(".home .temp-target")?.textContent === "24.5℃"');
   commandStatus = 'pending';
+  delete vehicle.abilities;
+  delete vehicle.seatLayout;
+  for (const key of ['1879','1880','3727','2119','isRightRearSeatFold','10709','10708','10707','11184','11183','11182']) {
+    if (key in previousCabinSignals) recordSignals[key] = previousCabinSignals[key];
+    else delete recordSignals[key];
+  }
   console.log('手机记录经模拟车况、SOC 采样和持久化生成行程与充电；容量和交流、直流效率按车保存，并回算费用。');
   if (!hybridHA) {
     await tab.run('location.hash="/records-source"');
@@ -1123,20 +1362,57 @@ try {
   }
   await tab.run('location.hash="/control"');
   boundOwner = true;
+  sentryAbilities = ['50'];
+  commandRights = undefined;
+  sentrySignal = 0;
+  gear = 0;
+  reportedAt = Date.now();
+  commandStatus = 'success';
   const writesBeforeCheck = remoteWrites.length;
   await tab.run(`localStorage.setItem('leapmore.always-sentry:cloud:fixture-account:' + ${JSON.stringify(vehicle.vin)}, 'true')`);
   await tab.reload();
-  await until(tab, "document.querySelector('[aria-label=哨兵模式]')?.getAttribute('aria-disabled') === 'true'");
-  await tab.click('[aria-label=哨兵模式]');
-  await text(tab, /正在施工/);
+  await until(tab, sentryButton + '?.matches(\'[aria-checked="false"]:enabled\')');
   assert.equal(await tab.run("document.querySelectorAll('dialog[open]').length"), 0);
   assert.equal(remoteWrites.length, writesBeforeCheck);
+  const confirmSentry = async () => {
+    await until(tab, '!!document.querySelector("dialog[open] .confirm-btns button:last-child:not(:disabled), dialog[open] [aria-label=零跑操作密码]")');
+    if (await tab.run('!!document.querySelector("dialog[open] [aria-label=零跑操作密码]")')) await confirmControl();
+    else await click(tab, '确认发送');
+  };
+  await tab.click(sentrySwitch);
+  await text(tab, /开启哨兵模式/);
+  await confirmSentry();
+  await text(tab, /车端已确认/);
+  assert.deepEqual(remoteWrites.at(-1), ['400', {value:'on'}]);
+  await until(tab, sentryButton + '?.matches(\'[aria-checked="true"]:enabled\') && !document.querySelector("dialog[open]")');
+  await tab.click(sentrySwitch);
+  await text(tab, /关闭哨兵模式/);
+  await confirmSentry();
+  await text(tab, /车端已确认/);
+  assert.deepEqual(remoteWrites.at(-1), ['400', {value:'off'}]);
+  await until(tab, sentryButton + '?.matches(\'[aria-checked="false"]:enabled\') && !document.querySelector("dialog[open]")');
+  await tab.run('location.hash="/vehicle-manage"');
+  await text(tab, /车主账号/);
   boundOwner = false;
+  sentryAbilities = undefined;
+  sentrySignal = 0;
+  commandRights = defaultCommandRights;
   includeSecondVehicle = true;
   await tab.run('location.hash="/vehicle-access"');
   await text(tab, /刷新授权/);
   await click(tab, '刷新授权');
   await text(tab, /授权已刷新/);
+  await tab.run('location.hash="/home"');
+  gear = 0;
+  openings[1298] = 0;
+  reportedAt = Math.max(reportedAt + 1, Date.now());
+  await until(tab, '!!document.querySelector(".hero-tools button:not(:disabled)")');
+  await tab.click('[aria-label="刷新"]');
+  await until(tab, '!!document.querySelector(".lock-open-status")');
+  lockQuery = { id: 'switch-vehicle-lock-id', event: true, result: { state: 0 }, polls: [] };
+  await tab.click(lockButton);
+  await confirmControl();
+  await text(tab, /车门指令已发送，车辆待确认/);
   await tab.run('location.hash="/vehicles"');
   await text(tab, /第二辆验收车辆/);
   await tab.click('.vcard:nth-of-type(2)');
@@ -1144,6 +1420,12 @@ try {
   await text(tab, /选择电池容量/);
   await click(tab, '稍后设置');
   await until(tab, 'location.hash === "#/home"');
+  const oldVehiclePolls = lockQuery.polls.length;
+  lockQuery.result = { state: 1 };
+  await wait(2_300);
+  assert.equal(lockQuery.polls.length, oldVehiclePolls);
+  assert.doesNotMatch(await tab.run('document.body.innerText'), /车门指令已发送|已上锁 · 车端已确认/);
+  lockQuery = undefined;
   await tab.reload();
   await until(tab, '!!document.querySelector(".home:not([hidden])")');
   await tab.run('location.hash="/vehicles"');
@@ -1250,7 +1532,40 @@ try {
     return (await readLocalSecret('leapmotor-session')) === undefined;
   })()`),true);
   assert.deepEqual(tab.errors, []);
+  // The mock server refreshes rights before every write, including a grant revoked after the UI opened.
+  Object.assign(vehicle, { abilities: '22,67,85', seatLayout: 1 });
+  Object.assign(recordSignals, { 1879: 0, 1880: 0, 3727: 0, 12276: 1, isRightRearSeatFold: true });
+  const trySeat = (position, feature) => tab.run(`(async () => {
+    const { LiveVehicleClient } = await import('/src/data/cloud/LiveClient.ts');
+    const client = new LiveVehicleClient({accessToken: ${JSON.stringify(carToken(3))}, hkdfKeyHex: 'ab'.repeat(16), expiresAt: Date.now()+60000},
+      {token:'fixture',userId:'fixture-account',expiresAt:Date.now()+60000}, 'fixture-device');
+    try {
+      await client.sendCommand('fixture-car', {kind:'seat', position:${JSON.stringify(position)}, feature:${JSON.stringify(feature)}, level: 2},
+        '654321', new AbortController().signal, () => {});
+      return 'sent';
+    } catch (error) { return error.message; }
+  })()`);
+  const firstRearWrite = remoteWrites.length;
+  commandRights = '19,301';
+  assert.equal(await trySeat('rearLeft','seat'), 'sent');
+  assert.equal(await trySeat('thirdLeft','seat'), 'sent');
+  assert.match(await trySeat('rearLeft','vent'), /配置或账号授权/);
+  assert.match(await trySeat('rearRight','seat'), /已折叠/);
+  commandRights = '370';
+  assert.equal(await trySeat('rearLeft','vent'), 'sent');
+  assert.match(await trySeat('rearLeft','seat'), /配置或账号授权/);
+  assert.match(await trySeat('thirdLeft','vent'), /配置或账号授权/);
+  assert.match(await trySeat('rearRight','vent'), /已折叠/);
+  delete recordSignals[3727];
+  assert.match(await trySeat('rearLeft','vent'), /配置或账号授权/);
+  assert.deepEqual(remoteWrites.slice(firstRearWrite), [['301',{position:'left_rear',level:'2'}],
+    ['301',{position:'left_third',level:'2'}], ['370',{position:'left_rear',level:'2'}]]);
+  delete vehicle.abilities;
+  delete vehicle.seatLayout;
+  delete recordSignals.isRightRearSeatFold;
+  commandRights = defaultCommandRights;
   const beforeProtocolChecks = remoteWrites.length;
+  recordSignals[2101] = 0;
   commandStatus = 'success';
   assert.deepEqual(await tab.run(`(async () => {
     const { LiveVehicleClient } = await import('/src/data/cloud/LiveClient.ts');

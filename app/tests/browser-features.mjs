@@ -33,6 +33,7 @@ const fill = async (label, value) => {
 try {
   await b.send('Storage.clearDataForOrigin', { origin: new URL(origin).origin, storageTypes: 'local_storage,indexeddb' });
   await b.navigate(origin);
+  await b.send('Page.bringToFront');
   await match(/欢迎回来|驻车照片|使用演示账号/);
   if (process.env.LEAPMORE_TEST_3D === '1') await b.run(`localStorage.setItem('leapmore.wrap',JSON.stringify({
     'demo-c10': { rear: {kind:'stripe',color:'#102938',x:50,y:50,rotation:15,scale:100,opacity:75} }
@@ -131,12 +132,16 @@ try {
     const config = { climate: true, temperature: 21, fan: 2, seat: 'none', steering: false, mirrors: false, destination: null };
     const presets = [{ ...config, id: 'commute', name: '日常通勤' }, { ...config, id: 'my-trip', name: '我的旧预设' }];
     localStorage.setItem('leapmore.preparation-presets:demo:' + car, JSON.stringify({presets, selected: 'my-trip'}));
-    localStorage.setItem('leapmore.always-sentry:demo:DEMO••8821', 'true');
   })()`);
   await b.click('.home-entries a[href="#/control"]');
   await match(/一键备车/);
   assert.equal(await b.run("document.querySelectorAll('.vehicle-controls .tpms, .vehicle-controls .tire').length"), 0);
-  for (const label of ['哨兵模式','手机遥控器','直进直出','泊车辅助']) {
+  const sentrySwitch = '[role="switch"][aria-label="哨兵模式"]';
+  assert.equal(await b.run(`document.querySelector(${JSON.stringify(sentrySwitch)}).disabled`), false);
+  await b.click(sentrySwitch);
+  await match(/开启哨兵模式/);
+  await click('取消');
+  for (const label of ['手机遥控器','直进直出','泊车辅助']) {
     await click(label);
     await match(/正在施工/);
     assert.equal(await b.run("location.hash"), '#/control');
@@ -146,10 +151,10 @@ try {
     await route('/control/' + feature);
     assert.equal(await b.run("location.hash"), '#/control');
   }
-  assert.ok(await b.run("document.querySelector('.construction-sentry').closest('.sec').contains(document.querySelector('.proximity-controls'))"));
+  assert.ok(await b.run("document.querySelector('.sentry-row').closest('.sec').contains(document.querySelector('.proximity-controls'))"));
   assert.ok(await b.run("[...document.querySelectorAll('.prepare-options button')].some(e => e.textContent === '我的旧预设')"));
   await click('冬日温暖');
-  await match(/冬日温暖 · 空调 26℃ · 风量 3 档/);
+  await match(/冬日温暖 · 空调 26℃ · 自动风量/);
   await click('取消');
   await click('管理预设');
   await b.click('[aria-label="编辑冬日温暖"]');
@@ -172,12 +177,14 @@ try {
   await match(/上海图书馆东馆/);
   await fill('搜索目的地', '家');
   await b.click('[aria-label="选择家"]');
-  await b.click('[aria-label="预设座椅"] button:nth-child(2)');
+  await b.click('[aria-label="主驾座椅设置"]');
+  await click('加热 2 档', '.choice-sheet button');
   await b.click('[aria-label="方向盘加热"]');
-  await b.click('[aria-label="后视镜加热"]');
+  await b.click('.prep-editor [aria-label="后视镜加热"]');
+  assert.equal(await b.run(`document.querySelector('.prep-editor [aria-label="后视镜加热"]').getAttribute('aria-checked')`), 'true');
   await click('保存预设');
   await click('测试出发');
-  await match(/测试出发 · 家、风挡除霜、主驾座椅加热、方向盘加热、后视镜加热/);
+  await match(/测试出发 · 家、风挡除霜、主驾座椅加热 2 档、方向盘加热、后视镜加热/);
   await click('确认发送');
   await match(/车端已确认/);
   await wait(1000);
@@ -200,17 +207,19 @@ try {
   await click('自定义', '[aria-label="预约配置方式"] button');
   assert.equal(await b.run('document.querySelectorAll("dialog[open]").length'), 1);
   await b.click('[aria-label="预设空调"]');
-  await b.click('[aria-label="风量"]');
-  await click('5 档', 'dialog[open] button');
-  assert.match(await b.run('document.querySelector("[aria-label=风量]").textContent'), /5 档/);
+  assert.equal(await b.run('!!document.querySelector("input[aria-label=风量]")'), false);
+  await b.click('.prep-editor [aria-label="提高目标温度"]');
   await click('使用预设', '[aria-label="预约配置方式"] button');
   await click('自定义', '[aria-label="预约配置方式"] button');
-  assert.match(await b.run('document.querySelector("[aria-label=风量]").textContent'), /5 档/);
+  assert.equal(await b.run('document.querySelector(".prep-editor input[aria-label=目标温度]").value'), '25');
   await click('保存预约');
   await click('确认发送');
   await match(/预约备车已更新/);
   await wait(1000);
   assert.equal(await b.run("document.querySelector('.prep-plan-details span').textContent"), '自定义备车');
+  await b.click('.prep-plan-details');
+  assert.equal(await b.run('document.querySelector(".prep-editor input[aria-label=目标温度]").value'), '25');
+  await b.click('.prep-editor [aria-label=关闭]');
   await b.click('dialog[open] [aria-label="关闭"]');
   await route('/home');
   await route('/control');
@@ -219,8 +228,14 @@ try {
   await click('取消');
   await route('/home');
   await b.click('[aria-label=车窗]');
-  await click('开一条缝');
-  await match(/确认车窗开一条缝/);
+  assert.deepEqual(await b.run("[...document.querySelectorAll('dialog[open] .row .t')].map(el=>el.textContent)"), ['微开','半开']);
+  await click('微开');
+  await match(/确认车窗通风/);
+  await click('确认发送');
+  await match(/车端已确认/);
+  await wait(1050);
+  await b.click('[aria-label=车窗]');
+  await match(/确认关闭车窗/);
   await click('取消');
   await b.click('[aria-label=空调预设]');
   await click('极速降温');
@@ -229,8 +244,35 @@ try {
   await wait(1050);
   await match(/18.0/);
   await b.click('[aria-label="座椅与加热"]');
-  await match(/主驾座椅加热/);
-  await b.run("document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true}))");
+  const vent = 'dialog[open] .cabin-map button[aria-label="主驾座椅通风"]';
+  assert.equal(await b.run(`document.querySelector('${vent}').textContent`), '关');
+  for (const step of [1,2,3,0]) {
+    await b.click(vent);
+    assert.equal(await b.run('!!document.querySelector(".confirm-sheet")'), false);
+    assert.equal(await b.run(`document.querySelector('${vent}').textContent`), step ? String(step) : '关');
+    assert.deepEqual(await b.run(`(() => {
+      const button = document.querySelector('${vent}'), svg = button.querySelector('svg');
+      return [button.dataset.level, !!svg.querySelector('path[d="m3 3 18 18"]'), getComputedStyle(svg).animationName];
+    })()`), [String(step), !step, step ? 'cabin-fan-turn' : 'none']);
+  }
+  assert.equal(await b.run('[...document.querySelectorAll("button")].some(b => b.textContent === "发送座舱设置")'), false);
+  const contact = await b.run(`(() => {
+    const el = document.querySelector('${vent}'); el.scrollIntoView({block:'nearest'});
+    const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await b.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [contact] });
+  for (let attempt = 0; attempt < 30 && !await b.run('!!document.querySelector(".seat-level-choices")'); attempt++) await wait(80);
+  await b.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.ok(await b.run('!!document.querySelector(".seat-level-choices")'), '长按松手后应保留档位选择器');
+  await click('3 档', '.seat-level-choices button');
+  await click('发送座舱设置');
+  await match(/确认主驾座椅通风/);
+  assert.equal(await b.run('document.querySelector(".confirm-desc").textContent'), '3 档');
+  await click('确认发送');
+  await match(/车端已确认/);
+  await wait(1050);
+  assert.equal(await b.run(`document.querySelector('${vent}').textContent`), '3');
+  await b.click('dialog[open] [aria-label="关闭"]');
   await route('/location');
   await match(/车辆位置/);
   const marker = await b.run(`(() => {
@@ -434,8 +476,18 @@ try {
     await click('清除全部');
     await click('完成');
   }
+  let marketUnavailable = true;
   b.on('Fetch.requestPaused', ({ requestId, request }) => {
     const path = new URL(request.url).pathname;
+    if (path.endsWith('.png')) {
+      void b.send('Fetch.fulfillRequest', { requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'image/png' }], body: readFileSync(new URL('../public/assets/b10.png', import.meta.url)).toString('base64') });
+      return;
+    }
+    if (marketUnavailable) {
+      void b.send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' }).catch(() => {});
+      return;
+    }
     const payload = path.endsWith('love_car_default_header.txt') ? { carIntroduction: [] } :
       { data: path.endsWith('getByCode') ? { carType: 'demo-b10' } :
         path.endsWith('getVehicleModelSeatListV4') ? { modelList: [{ carModel: 'demo-edition', vehicleYear: 2025, vehicleModel: '测试版', vehicleSpecs: '纯电' }] } :
@@ -444,9 +496,17 @@ try {
       responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Content-Type', value: 'application/json' }],
       body: Buffer.from(JSON.stringify(payload)).toString('base64') }).catch(() => {});
   });
-  await b.send('Fetch.enable', { patterns: ['ueapp.oss-cn-hangzhou.aliyuncs.com', 'carod-center.leapmotor.cn'].map(host => ({ urlPattern: 'https://' + host + '/*' })) });
-  await click('仅 2D'); await b.click('.market-line [aria-label=车型]');
-  await click('B10', 'dialog button'); await match(/测试版/);
+  await b.send('Fetch.enable', { patterns: ['ueapp.oss-cn-hangzhou.aliyuncs.com', 'carod-center.leapmotor.cn', 'apptec.leapmotor.cn', 'www-app.leapmotor.com', 'lpmall-dop-prod.oss-cn-hangzhou.aliyuncs.com'].map(host => ({ urlPattern: 'https://' + host + '/*' })) });
+  await click('仅 2D'); await click('商城选图'); await b.click('.market-line [aria-label=车型]');
+  await click('C16', 'dialog button');
+  await b.click('.market-line [aria-label=年款]'); await b.click('dialog[open] [data-value="2026"]');
+  await b.click('[aria-label="商城车漆"] button');
+  assert.ok(await b.run(`document.querySelector('.c3d-stage img.static3d')?.src.includes('/2026_C16/')`));
+  marketUnavailable = false;
+  await b.click('.market-line [aria-label=车型]');
+  await click('B10', 'dialog button');
+  await b.click('.market-line [aria-label=年款]'); await b.click('dialog[open] [data-value="2025"]');
+  await match(/测试版/);
   await click('查询商城车模'); await match(/测试白/);
   await b.send('Fetch.disable');
   await click('完成');
@@ -457,7 +517,7 @@ try {
   await b.click('[aria-label="编辑"]');
   await b.click('[aria-label="删除近 6 周能耗排名"]');
   await click('+ 添加卡片');
-  await click('近 6 周能耗排名','dialog button');
+  await b.click('.card-library [data-card-option=rank]');
   await b.click('[aria-label="完成"]');
   await route('/operation-pin');
   await fill('设置操作密码','5566');
@@ -571,6 +631,131 @@ try {
   await route('/background-guide');
   await click('选择记录数据源');
   await match(/选择数据源/);
+  for (const [name, layout] of [['三排 C16', 'three'], ['我的 C10', 'two'], ['家里的 B10', 'two']]) {
+    await route('/vehicles');
+    await click(name, '.vcard .name');
+    await click('进入车辆');
+    if (layout === 'three') {
+      await b.click('[aria-label=车窗]');
+      assert.deepEqual(await b.run("[...document.querySelectorAll('dialog[open] .row .t')].map(el=>el.textContent)"), ['微开','半开']);
+      await click('半开');
+      await match(/确认车窗半开/);
+      await click('取消');
+    }
+    const cabinHeights = [];
+    for (const [width, height, theme] of [[320, 568, 'dark'], [390, 640, 'light'], [390, 844, 'light']]) {
+      await b.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+      await route('/mine/appearance');
+      await click(theme === 'dark' ? '深色' : '浅色');
+      await route('/climate');
+      const art = await b.run(`(async () => {
+        const stage = document.querySelector('.cabin-stage');
+        const style = getComputedStyle(stage, '::before');
+        const image = new Image();
+        image.src = style.backgroundImage.slice(5, -2);
+        await image.decode();
+        const box = stage.getBoundingClientRect();
+        const view = document.querySelector('.app-view').getBoundingClientRect();
+        const header = document.querySelector('.climate-bar').getBoundingClientRect();
+        const targets = [...document.querySelectorAll('.cabin-stage button, .climate-quick button')].map(b => b.getBoundingClientRect());
+        const firstScreen = targets.every((r, i) => r.width >= 44 && r.height >= 44 &&
+          r.top >= header.bottom && r.bottom <= view.bottom && r.left >= view.left && r.right <= view.right &&
+          targets.slice(i + 1).every(t => r.right <= t.left || t.right <= r.left || r.bottom <= t.top || t.bottom <= r.top));
+        const rows = [...document.querySelectorAll('.climate-deck input[type=range]')].map(input => {
+          const slider = input.parentElement;
+          const label = slider.previousElementSibling.getBoundingClientRect(), track = slider.getBoundingClientRect();
+          return { aligned: label.right <= track.left && label.top >= track.top - 1 && label.bottom <= track.bottom + 1,
+            height: slider.parentElement.getBoundingClientRect().height, x: input.getBoundingClientRect().left };
+        });
+        return { path: new URL(image.src).pathname, fit: style.backgroundSize, height: box.height, firstScreen, rows,
+          quick: [...document.querySelectorAll('.climate-quick button')].map(el => el.textContent),
+          fanControl: !!document.querySelector('.climate-deck input[aria-label="风量"]'),
+          thirdRow: !!stage.querySelector('.cabin-seat[data-row="3"]'),
+          error: Math.abs(box.height - box.width * image.naturalHeight / image.naturalWidth) };
+      })()`);
+      assert.equal(art.path, '/cabin/' + layout + '-row-' + theme + '.webp');
+      assert.equal(art.fit, 'contain');
+      assert.ok(art.error < 1, JSON.stringify({ layout, width, height, art }));
+      assert.ok(art.firstScreen, JSON.stringify({ layout, width, height, art }));
+      assert.equal(art.fanControl, name === '家里的 B10');
+      assert.equal(art.rows.length, art.fanControl ? 2 : 1);
+      assert.ok(art.rows.every(row => row.aligned && row.height <= 46 && Math.abs(row.x - art.rows[0].x) <= 1),
+        JSON.stringify({name, width, height, rows: art.rows}));
+      if (name === '我的 C10') assert.deepEqual(art.quick, ['空调', '极速降温', '极速升温', '快速除味', '风挡除霜']);
+      const before = await b.run("['.climate-deck', '.climate-setting', '.climate-quick', '.cabin-stage'].map(s => document.querySelector(s).getBoundingClientRect().top)");
+      await b.click('[aria-label=提高目标温度]');
+      await wait(180);
+      assert.deepEqual(await b.run("['.climate-deck', '.climate-setting', '.climate-quick', '.cabin-stage'].map(s => document.querySelector(s).getBoundingClientRect().top)"), before);
+      assert.ok(await b.run(`(() => {
+        const button = document.querySelector('.climate-send').getBoundingClientRect();
+        return button.top >= 0 && button.bottom <= document.querySelector('.climate-deck').getBoundingClientRect().top &&
+          [...document.querySelectorAll('.cabin-stage button')].every(el => el.getBoundingClientRect().bottom <= button.top);
+      })()`));
+      await b.click('[aria-label=降低目标温度]');
+      if (layout === 'three') {
+        assert.ok(art.thirdRow);
+        assert.deepEqual(art.quick, ['空调', '极速降温', '极速升温', '快速除味', '风挡除霜']);
+        if (width === 390) cabinHeights.push(art.height);
+      }
+    }
+    if (name === '家里的 B10') {
+      assert.deepEqual(await b.run("[...document.querySelectorAll('.climate-quick button')].map(b=>b.textContent)"), ['空调','制冷','制热','通风']);
+      assert.ok(await b.run(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const fan = rect('input[aria-label=风量]');
+        return rect('input[aria-label=目标温度]').bottom <= fan.top && fan.bottom <= rect('.climate-quick').top;
+      })()`));
+      await click('制热', '.climate-quick button');
+      assert.equal(await b.run("document.querySelector('.climate-quick button:nth-child(3)').getAttribute('aria-pressed')"), 'true');
+      await fill('风量', '5');
+      assert.equal(await b.run("document.querySelector('input[aria-label=风量]').getAttribute('aria-valuetext')"), '5 档');
+      assert.equal(await b.run("document.querySelector('[aria-label=提高风量]').disabled"), true);
+      assert.equal(await b.run("getComputedStyle(document.querySelector('.climate-send')).backgroundColor"), 'rgb(255, 255, 255)');
+      await route('/control');
+      assert.equal(await b.run(`!!document.querySelector(${JSON.stringify(sentrySwitch)})`), false);
+      await click('管理预设');
+      await click('新建预设');
+      assert.deepEqual(await b.run('[...document.querySelectorAll(".prep-air-controls .climate-quick button")].map(el => el.textContent)'), ['制冷','制热','通风']);
+      await click('制热', '.prep-air-controls button');
+      await fill('风量', '4');
+      assert.equal(await b.run("document.querySelector('input[aria-label=风量]').getAttribute('aria-valuetext')"), '4 档');
+      await b.click('.prep-editor [aria-label=关闭]');
+    }
+    if (layout === 'three') {
+      assert.ok(cabinHeights[0] < cabinHeights[1], JSON.stringify(cabinHeights));
+      await click('快速除味', '.climate-quick button');
+      assert.equal(await b.run('!!document.querySelector("dialog[open]")'), false);
+      await click('发送空调设置');
+      await match(/启用快速除味/);
+      await click('取消');
+    }
+    await b.send('Emulation.setDeviceMetricsOverride', {width:320, height:568, deviceScaleFactor:1, mobile:true});
+    await route('/climate');
+    await click('预约备车'); await click('添加预约'); await click('自定义', '[aria-label="预约配置方式"] button');
+    assert.equal(await b.run('!!document.querySelector(".prep-editor .cabin-map")'), false);
+    await b.click('[aria-label="主驾座椅设置"]');
+    await click('加热 1 档', '.choice-sheet button');
+    if (layout === 'three') {
+      await b.click('[aria-label="副驾座椅设置"]'); await click('通风 2 档', '.choice-sheet button');
+      await b.click('[aria-label="三排左侧座椅设置"]');
+      assert.deepEqual(await b.run('[...document.querySelectorAll(".choice-row")].map(b => b.textContent)'), ['跳过', '加热 1 档', '加热 2 档', '加热 3 档']);
+      await click('加热 3 档', '.choice-sheet button');
+      await click('保存预约'); await click('确认发送'); await match(/预约备车已更新/); await wait(1000);
+      await b.click('.prep-plan-details');
+      for (const [label, reading] of [['主驾','加热 1 档'], ['副驾','通风 2 档'], ['三排左侧','加热 3 档']]) {
+        assert.equal(await b.run(`document.querySelector('[aria-label="${label}座椅设置"]').textContent`), reading);
+      }
+    }
+    await b.click('.prep-editor [aria-label=关闭]'); await b.click('.prep-schedules [aria-label=关闭]');
+  }
+  await route('/vehicle-manage');
+  assert.deepEqual(await b.run("[...document.querySelectorAll('.vcard .meta:last-child')].map(el => el.textContent)"),
+    ['车主账号', '车主账号', '车主账号', '授权账号']);
+  await b.click('.vcard:last-of-type');
+  await route('/control');
+  assert.equal(await b.run(`!!document.querySelector(${JSON.stringify(sentrySwitch)})`), false);
+  await route('/home');
+  assert.equal(await b.run("!!document.querySelector('.hero-actions [aria-label=车窗]')"), false);
   console.log('控车弹层、空调预设、常用地址导航、路线地图、车型、能源卡片、操作密码、主题和预发布检查通过。');
 } finally {
   await b.close();

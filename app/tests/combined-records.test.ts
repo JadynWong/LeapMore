@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { combineCharges, combineTrips } from '../src/data/combinedRecords.ts';
+import { haTripRange } from '../src/data/ha/measurements.ts';
 import type { Charge, Trip } from '../src/data/ha/measurements.ts';
+import { tripSampleMetrics, weeklyRangeAchievement } from '../src/data/tripSampleMetrics.ts';
+import { chargeCycleMetrics } from '../src/data/chargeCycleMetrics.ts';
 
 const minute = 60_000;
 const base = 1_800_000_000_000;
@@ -15,6 +18,47 @@ const charge = (id: string, source: Charge['source'], from: number, to: number, 
   kwh: source === 'ha' ? 20 : 18, gridKwh: null, socStart: 27, socEnd: 68, cost: null, partial: false, powers: [],
 });
 
+test('charge cycle uses the latest completed charge and counts a live drive only once', () => {
+  const charges = [{ ...charge('active', 'ha', 90, 99, 'ac'), active: true },
+    charge('last', 'live', 10, 20, 'dc'), charge('older', 'live', 0, 7, 'ac')];
+  const before = trip('before', 'live', 2, 8), crossing = trip('crossing', 'ha', 19, 21);
+  const after = trip('after', 'ha', 20, 30), missing = { ...trip('second', 'ha', 40, 45), energyKwh: null };
+  const live = { ...trip('now', 'live', 50, null), lastSampleAt: base + 55 * minute };
+  const metrics = chargeCycleMetrics(charges, [before, crossing, after, missing], live, []);
+  assert.deepEqual(metrics.km, { value: 12, note: '部分行程小计' });
+  assert.deepEqual(metrics.kwh, { value: 2, note: '部分行程小计' });
+  assert.equal(chargeCycleMetrics(charges, [after], { ...after, id: 'other-source', endedAt: null }, []).km.value, 4);
+  assert.equal(chargeCycleMetrics([], [after], live, []).km.value, null);
+  assert.equal(chargeCycleMetrics(charges, [], undefined, []).kwh.value, null);
+});
+
+test('charge cycle prefers observed meter differences and handles a missing or reset counter independently', () => {
+  const charges = [charge('last', 'live', 10, 20, 'dc')], trips = [trip('after', 'ha', 30, 45)];
+  const frame = (min: number, odometer: number, used: number) => ({
+    at: base + min * minute, changed: ['odometer', 'used'] as ('odometer' | 'used')[], data: { odometer, used },
+  });
+  const during = frame(18, 100, 40);
+  function compute(...frames: ReturnType<typeof frame>[]) {
+    return chargeCycleMetrics(charges, trips, undefined, [{ history: [during], current: frames }]);
+  }
+  assert.deepEqual(compute(frame(46, 115, 43)), { km: { value: 15, note: '里程表差值' }, kwh: { value: 3, note: '累计耗电差值' } });
+  assert.equal(compute(frame(46, 115, 2)).kwh.value, 1);
+  assert.equal(compute(frame(25, 100, 40)).km.value, 4);
+  assert.equal(chargeCycleMetrics(charges, [], undefined, [{ history: [during, frame(25, 100, 40)] }]).km.value, 0);
+});
+
+test('weekly range achievement weights comparable ended trips by range consumed in the reporting time zone', () => {
+  const monday = Date.parse('2026-11-29T16:00:00Z');
+  const first = { ...trip('first', 'live', 0, 1), startedAt: monday, endedAt: monday + minute,
+    rangeStartKm: 100, rangeEndKm: 90, distanceKm: 20 };
+  const second = { ...first, rangeStartKm: 90, rangeEndKm: 0, distanceKm: 60 };
+  const skipped = [{ ...first, endedAt: null }, { ...first, startedAt: monday - 1 }, { ...first, startedAt: monday + 86400000 },
+    { ...first, rangeComparable: false }, { ...first, rangeEndKm: undefined }, { ...first, rangeEndKm: 105 },
+    { ...first, rangeStartKm: Infinity }, { ...first, reconstructed: true }];
+  assert.deepEqual(weeklyRangeAchievement([first, second, ...skipped], '2026-11-30', 'Asia/Shanghai'), { percent: 80, count: 2 });
+  assert.deepEqual(weeklyRangeAchievement(skipped, '2026-11-30', 'Asia/Shanghai'), { percent: null, count: 0 });
+});
+
 test('HA trip replaces overlapping phone fragments while keeping separately recorded drives', () => {
   const phoneOnly = trip('live-older', 'live', 0, 12);
   const after = trip('live-next', 'live', 36, 41);
@@ -24,6 +68,42 @@ test('HA trip replaces overlapping phone fragments while keeping separately reco
   assert.deepEqual(rows.trips.map(row => row.id), [after.id, master.id, phoneOnly.id]);
   assert.deepEqual(rows.aliases.get(master.id), fragments.map(row => row.id));
   assert.deepEqual(combineTrips([phoneOnly, after, ...fragments], []).trips.length, 4);
+});
+
+test('HA endpoints survive missing fields, zero, unknown bases and open trips', () => {
+  const master = trip('ha', 'ha', 3, 19);
+  const pair = { start_range_km: 286.5, end_range_km: 266.5, start_range_basis: 'WLTC:total', end_range_basis: 'WLTC:total' };
+  const metrics = (raw: Record<string, unknown>, ended = true) => {
+    const { rangeStart, rangeEnd, achievement } = tripSampleMetrics({ ...master, distanceKm: 18, ...haTripRange(raw, ended) }, []);
+    return [rangeStart, rangeEnd, achievement];
+  };
+  assert.deepEqual(metrics(pair), [286.5, 266.5, 90]);
+  assert.deepEqual(metrics({}), [null, null, null]);
+  assert.deepEqual(metrics(pair, false), [286.5, null, null]);
+  assert.deepEqual(metrics({ ...pair, start_range_km: 18, end_range_km: 0 }), [18, 0, 100]);
+  for (const invalid of ['12', true, -1, Infinity, NaN, null]) {
+    assert.deepEqual(metrics({ ...pair, start_range_km: invalid }), [null, 266.5, null]);
+  }
+  for (const basis of ['WLTC:ev', 'CLTC:total', 'future', null]) {
+    assert.deepEqual(metrics({ ...pair, end_range_basis: basis }), [286.5, 266.5, null]);
+  }
+  assert.deepEqual(metrics({ ...pair, start_range_basis: 'future', end_range_basis: 'future' }), [286.5, 266.5, null]);
+  assert.deepEqual(metrics({ ...pair, end_range_km: 286.5 }), [286.5, 286.5, null]);
+});
+
+test('hybrid range endpoints are taken from one record with matching bounds', () => {
+  const phone = { ...trip('phone', 'live', 3, 19), rangeStartKm: 20, rangeEndKm: 10, rangeComparable: true };
+  const ha = { ...trip('ha', 'ha', 3, 19), ...haTripRange({}, true) };
+  function ranges(master: Trip, local = phone) {
+    const row = combineTrips([local], [master]).trips.find(t => t.id === master.id)!;
+    return [row.rangeStartKm, row.rangeEndKm, row.rangeComparable];
+  }
+  assert.deepEqual(ranges(ha), [20, 10, true]);
+  assert.deepEqual(ranges({ ...ha, rangeEndKm: 0 }), [null, 0, false]);
+  assert.deepEqual(ranges({ ...ha, rangeStartKm: 35 }), [35, null, false]);
+  assert.deepEqual(ranges({ ...ha, startedAt: ha.startedAt - 21_000 }), [null, null, false]);
+  assert.deepEqual(ranges({ ...ha, reconstructed: true }), [null, null, false]);
+  assert.deepEqual(ranges(ha, { ...phone, rangeComparable: false }), [20, 10, false]);
 });
 
 test('one phone meter window spanning multiple HA drives counts their union once across syncs', () => {

@@ -14,7 +14,7 @@ import { HAConnect } from './features/records/HA';
 import { AppUpdateProvider } from './features/settings/AppUpdates';
 import { AmapSettings, AppAppearance, BackgroundGuide, Experiments, Mine, OperationPin, States } from './features/settings/pages';
 import { PublishWidget, WidgetAction, WidgetControl, WidgetPreview } from './features/vehicle/Widgets';
-import { CommandProvider } from './features/vehicle/commands';
+import { CommandProvider, useCommands } from './features/vehicle/commands';
 import { PublishQuickControls, QuickAction, QuickControlSettings } from './features/vehicle/QuickControls';
 import { VehicleControl } from './features/vehicle/VehicleControl';
 import { ControlsProvider } from './features/vehicle/controls';
@@ -27,7 +27,7 @@ import { widgetBridge } from './platform/widgets';
 import type { WidgetControlRequest } from './platform/widgets';
 
 const tabs = [
-  ['/home', '车辆', 'car'], ['/records', '记录', 'route'], ['/energy', '统计', 'chart'], ['/mine', '我的', 'user'],
+  ['/home', '车辆', 'navCar'], ['/records', '记录', 'route'], ['/energy', '统计', 'chart'], ['/mine', '我的', 'user'],
 ] as const;
 const mineRoutes = ['/mine', '/mine/appearance', '/mine/experiments'];
 const watchSize = (callback: () => void) => {
@@ -115,6 +115,8 @@ function SessionExpiredPrompt({ account }: { account: 'cloud' | 'ha' }) {
 
 function Screen() {
   const m = useModelContext();
+  const { lockPending } = useCommands();
+  const toast = m.toast || (lockPending ? '车门指令已发送，车辆待确认' : '');
   const location = useLocation();
   const navigate = useNavigate();
   const path = location.pathname;
@@ -139,10 +141,21 @@ function Screen() {
   useEffect(() => { if (atEnergy || !energyKey) setOpenedEnergy(energyKey); }, [atEnergy, energyKey]);
   const energyScroll = useRef({ key: '', top: 0 });
   const scrollKey = atEnergy ? energyKey : '';
+  const previousTab = useRef(-1);
+  useLayoutEffect(() => {
+    const from = previousTab.current;
+    previousTab.current = main ? tab : -1;
+    if (!main || from < 0 || from === tab || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const entry = body.current?.animate?.([
+      { opacity: .88, transform: `translateX(${tab > from ? 8 : -8}px)` },
+      { opacity: 1, transform: 'translateX(0)' },
+    ], { duration: 170, easing: 'cubic-bezier(.23, 1, .32, 1)' });
+    return () => entry?.cancel();
+  }, [main, tab]);
   const focus = useRef(path);
   useLayoutEffect(() => {
     body.current?.scrollTo({ top: scrollKey && energyScroll.current.key === scrollKey ? energyScroll.current.top : 0 });
-    if (focus.current !== path) body.current?.focus({ preventScroll: true });
+    if (focus.current !== path && !document.activeElement?.closest('.tabbar')) body.current?.focus({ preventScroll: true });
     focus.current = path;
   }, [path, scrollingPage, scrollKey]);
   const [openedVehicle, setOpenedVehicle] = useState('');
@@ -156,7 +169,7 @@ function Screen() {
     <div className="view app-view" ref={body} tabIndex={-1} onScroll={atEnergy ? event => {
       energyScroll.current = { key: energyKey, top: event.currentTarget.scrollTop };
     } : undefined}>
-      <div className={'app-scroll-content' + (atAppearance ? ' appearance-scroll-content' : '')}>
+      <div className={'app-scroll-content' + (atAppearance ? ' appearance-scroll-content' : path === '/climate' ? ' climate-scroll-content' : '')}>
       {homeKey && !diagnosticViewer && (vehicleView || openedVehicle === homeKey) && <VehicleSurfaces key={homeKey} view={vehicleView} />}
       {!m.booted && !authRoutes.includes(path) ? <Routes>
         <Route path="/trips/:id" element={<TripDetail restoringSession />} />
@@ -207,7 +220,7 @@ function Screen() {
     </div>
     {main && <SlidingSelector nav concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0]); }}
       optionLabels={tabs.map(([, label]) => label)} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
-    {m.toast && <div className="toast app-toast" role="status">{m.toast}</div>}
+    {toast && <div className="toast app-toast" role="status">{toast}</div>}
     {m.booted && expiredAccount && <SessionExpiredPrompt key={expiredAccount === 'ha' ? 'ha:' + m.ha.config?.url : 'cloud:' + m.profileScope} account={expiredAccount} />}
   </div>;
 }

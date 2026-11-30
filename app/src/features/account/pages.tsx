@@ -149,13 +149,14 @@ export function VehicleList({ manage = false }: { manage?: boolean }) {
             <><Link className="btn accent" to="/vehicle-access">查看车辆授权</Link><button className="btn ghost" onClick={() => void recheck()}>重新检查车辆</button></>}
           <Link className="link" to="/states">故障诊断与导出</Link><p role="status">{note}</p></Section> :
         <>
-          {menu.map((car, i) => <button key={car.id} className={'vcard' + (selected === car.id ? ' selected' : '')} aria-pressed={selected === car.id}
+          {menu.map(car => <button key={car.id} className={'vcard' + (selected === car.id ? ' selected' : '')} aria-pressed={selected === car.id}
             onClick={() => { setSelected(car.id); if (manage) model.setVehicleId(car.id); }}>
-            {hasLocalCarAssets ? <img src={asset(car.model.includes('B10') ? 'b10.png' : 'c10.png')} alt="" /> :
+            {hasLocalCarAssets && ['C10','B10'].includes(car.model) ? <img src={asset(car.model.includes('B10') ? 'b10.png' : 'c10.png')} alt="" /> :
               <span className="vcard-icon"><Icon name="car" size={30} /></span>}<span className="info"><span className="name">{car.id === model.vehicleId ? model.name : car.nickname}</span>
               <span className="meta">{car.model} {car.year || ''}{car.vin && ' · ••••' + car.vin.slice(-4)}</span>
-              <span className="meta">{car.shared ? '共享车辆' : selected === car.id ? '当前车辆' : '授权车辆'}</span></span>
-            <span className={'pill ' + (selected === car.id ? 'green' : '')}>{model.simulated && i ? '离线' : selected === car.id ? '已选' : '授权'}</span>
+              <span className="meta">{manage ? (car.source === 'ha' ? 'Home Assistant' : car.boundOwner && !car.shared ? '车主账号' : '授权账号')
+                : car.shared ? '共享车辆' : selected === car.id ? '当前车辆' : '授权车辆'}</span></span>
+            {selected === car.id ? <span className="pill green">已选</span> : !manage && <span className="pill">授权</span>}
           </button>)}
           {!manage && <><Hint icon="shield">看不到车辆时，请在官方 App 检查共享状态。</Hint>
             <button className="btn accent" disabled={!selected} onClick={enterVehicle}>进入车辆</button></>}

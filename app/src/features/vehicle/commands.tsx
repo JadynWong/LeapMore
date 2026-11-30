@@ -1,3 +1,4 @@
+import { shortcutRight } from '../../data/cabin';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useMatch } from 'react-router-dom';
@@ -7,7 +8,10 @@ import { Hint, Sheet, SheetButtons } from '../../ui/components';
 import { Icon } from '../../ui/Icon';
 import type { IconName } from '../../ui/Icon';
 import { CloudSessionExpired } from '../../data/cloud/LiveClient';
-import { matchesRemoteState, OperationPinRejected, RemoteCommandError } from '../../data/cloud/remote';
+import { requiresSeatReadback, matchesReportedCommand, seatCommandFeedback, OperationPinRejected, RemoteCommandError } from '../../data/cloud/remote';
+import { chargeControlReady, permitsChargeControl } from '../../data/cloud/chargeControl';
+import { sentryAccessIssue } from '../../data/cloud/sentryControl';
+import { doorLockPanelWaitMs, waitForDoorLock } from '../../data/cloud/doorLockFeedback';
 import type { RemoteCommand } from '../../data/cloud/remote';
 import { confirmsPreparation, permitsCommand, preparationKey } from '../../data/cloud/preparation';
 import { allowsPreheat, preheatSchedulesKey, samePreheatPlan } from '../../data/cloud/preheat';
@@ -17,6 +21,10 @@ import { biometricsAvailable } from '../../platform/secure';
 
 export type Command = { kind: RemoteCommand['kind']; title: string; description?: string; icon: IconName;
   stillRequested?: () => boolean; remote?: RemoteCommand; apply?: () => void; onComplete?: () => void };
+type CabinOperation = Extract<RemoteCommand, { kind: 'climate' | 'seat' | 'cabinHeat' }>;
+export type CabinCommand = Command & { kind: CabinOperation['kind']; remote: CabinOperation };
+type Request = Command & { settings?: CabinCommand[] };
+type Success = 'confirmed' | 'saved' | 'preheatSaved' | 'preparationSaved';
 const status = {
   sending: '正在发送', accepted: '云端已受理', waiting: '等待车辆确认',
   confirmed: '操作成功 · 车端已确认', saved: '云端充电计划已更新', preheatSaved: '云端预热预约已更新', preparationSaved: '预约备车已更新',
@@ -43,7 +51,8 @@ function useCommandModel(onClose?: () => void) {
   const biometrics = useQuery({ queryKey: biometricAvailabilityKey, enabled: !!scope, queryFn: biometricsAvailable, staleTime: 0 });
   const latest = useRef(model);
   latest.current = model;
-  const [command, setCommand] = useState<Command | null>(null);
+  const [command, setCommand] = useState<Request | null>(null);
+  const [partIndex, setPartIndex] = useState(0);
   const [step, setStep] = useState<Step | null>(null);
   const [message, setMessage] = useState('');
   const [pin, setPin] = useState('');
@@ -56,6 +65,8 @@ function useCommandModel(onClose?: () => void) {
   const [checking, setChecking] = useState(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const operation = useRef<AbortController | null>(null);
+  const lockOperation = useRef<AbortController | null>(null);
+  const [lockPending, setLockPending] = useState(false);
   const vehicle = model.vehicle?.id;
   const session = useRef({ scope, vehicle, mode: model.mode });
   const sameVehicle = () => latest.current.operationScope === scope && latest.current.vehicle?.id === vehicle && latest.current.mode === model.mode;
@@ -65,38 +76,59 @@ function useCommandModel(onClose?: () => void) {
     timers.current.forEach(clearTimeout);
     timers.current = [];
   };
-  useEffect(() => clear, []);
+  useEffect(() => () => { clear(); lockOperation.current?.abort(); }, []);
   useLayoutEffect(() => {
     const before = session.current;
-    if (before.scope === scope && before.vehicle === vehicle && before.mode === model.mode) return;
+    if (before.scope === scope && before.vehicle === vehicle && before.mode === model.mode && !(model.expired && lockOperation.current)) return;
     session.current = { scope, vehicle, mode: model.mode };
+    lockOperation.current?.abort();
+    lockOperation.current = null;
+    setLockPending(false);
     clear(); setCommand(null); setStep(null); setPin(''); setChecking(false); setVerifying(false);
-  }, [scope, vehicle, model.mode]);
+  }, [scope, vehicle, model.mode, model.expired]);
 
-  function reason(kind: Command['kind']) {
+  function reason(kind?: Command['kind']) {
     const m = latest.current;
     if (m.expired) return ['会话已失效', '/login', '重新登录'] as const;
     if (!m.vehicle) return ['没有已授权的车辆', '/vehicle-access', '查看车辆授权'] as const;
     if (m.scenario === 'offline') return [m.simulated ? '网络不可用，显示缓存车况' : m.stateFailure + (m.current.at ? '，显示上次车况' : '，暂无车况'), '/states', '查看诊断'] as const;
     if (m.current.driving) return ['行驶中，停车挂 P 后可控车', '/driving-lock', '查看原因'] as const;
+    if (kind === 'lock' && lockOperation.current) return ['车门指令已发送，车辆待确认', '/states', '查看状态'] as const;
     if (kind !== 'lock' && !m.canSee('control')) return ['车辆控制未授权', '/vehicle-access', '查看车辆授权'] as const;
-    if (kind === 'sentry' && (!m.simulated && (!m.vehicle.boundOwner || !permitsCommand(m.vehicle, 400)))) return ['仅主账号可使用哨兵模式', '/vehicle-access', '查看车辆授权'] as const;
+    const right = shortcutRight(kind);
+    if (right && !m.cabin.action(right)) return ['此项操作未授权', '/vehicle-access', '查看车辆授权'] as const;
+    if (kind === 'sentry') {
+      const issue = sentryAccessIssue(m.vehicle);
+      if (issue) return [issue, '/vehicle-access', '查看车辆授权'] as const;
+      if (!m.simulated && (m.current.sentry == null || !m.current.at || m.scenario === 'stale')) return ['哨兵状态待确认，请刷新车况', '/states', '查看状态'] as const;
+    }
     if ((kind === 'prepare' || kind === 'prepareSchedule') && !permitsCommand(m.vehicle, kind === 'prepare' ? 360 : 361)) return ['备车功能未授权', '/vehicle-access', '查看车辆授权'] as const;
     if (kind === 'preheat' && !allowsPreheat(m.vehicle)) return ['电池预热预约未授权', '/vehicle-access', '查看车辆授权'] as const;
+    if (kind === 'stopCharge' || kind === 'unlockChargeConnector') {
+      if (!permitsChargeControl(m.vehicle, kind)) return ['此项充电操作未授权', '/vehicle-access', '查看车辆授权'] as const;
+      if (m.scenario === 'stale' || !chargeControlReady(kind, m.current)) return ['充电状态已变化，请刷新车况', '/states', '查看状态'] as const;
+    }
     if (kind === 'navigation' && !m.canSee('location')) return ['车辆定位未授权', '/vehicle-access', '查看车辆授权'] as const;
     if (!m.simulated && !m.client) return ['当前车况为只读接入', '/states', '查看状态'] as const;
     return null;
   }
-  async function ask(next: Command) {
+  function askSettings(settings: CabinCommand[]) {
+    if (!settings.length) return;
+    if (settings.length === 1) return ask(settings[0]);
+    return ask({ kind: settings[0].kind, icon: 'seatComfort', title: '发送座舱设置', settings,
+      description: settings.map(item => [item.title, item.description].filter(Boolean).join(' · ')).join('；') });
+  }
+  async function ask(next: Request) {
     if (operation.current || !sameVehicle() || next.stillRequested && (command || !next.stillRequested())) return;
     const blocked = reason(next.kind);
     if (blocked) { latest.current.setToast(blocked[0]); return; }
-    if (!latest.current.simulated && !next.remote) return;
+    if (!latest.current.simulated && !next.remote && !next.settings?.length) return;
     clear();
     setPin('');
     setManual(false);
     setAuthNote('');
     setMessage('');
+    setPartIndex(0);
     setChecking(false);
     setStep(null);
     if (latest.current.simulated || !scope) { setCommand(next); return; }
@@ -120,12 +152,12 @@ function useCommandModel(onClose?: () => void) {
   }
   function close() { clear(); setPin(''); setStep(null); setCommand(null); setVerifying(false); onClose?.(); }
   const after = (delay: number, action: () => void) => timers.current.push(setTimeout(action, delay));
-  function complete(next: Command, step: 'confirmed' | 'saved' | 'preheatSaved' | 'preparationSaved') {
+  function complete(next: Command, step: Success) {
     next.onComplete?.();
     setStep(step);
     after(880, close);
   }
-  async function sendLive(next: Command, password: string, saved: boolean, authMode: OperationMode, signal: AbortSignal) {
+  async function sendLive(next: Command, password: string, saved: boolean, authMode: OperationMode, signal: AbortSignal): Promise<Success | undefined> {
     const m = latest.current;
     const remote = next.remote!;
     let submitted = false;
@@ -142,7 +174,7 @@ function useCommandModel(onClose?: () => void) {
             const prefs = await rememberOperationPin(scope, authMode, password);
             if (!signal.aborted) qc.setQueryData(operationAuthKey(scope), prefs);
           } catch { if (!signal.aborted) m.setToast('本机未能保存操作密码。'); }
-        } : undefined);
+        } : undefined, m.vehicle?.vin);
       return { client, receipt };
     };
     try {
@@ -154,6 +186,48 @@ function useCommandModel(onClose?: () => void) {
       accepted = true;
       setStep('accepted');
       after(650, () => setStep(current => current === 'accepted' ? 'waiting' : current));
+      if (remote.kind === 'lock') {
+        const controller = operation.current!;
+        lockOperation.current = controller;
+        let background = false;
+        const panelTimer = onClose ? undefined : setTimeout(() => {
+          if (signal.aborted || !sameVehicle() || operation.current !== controller) return;
+          background = true;
+          operation.current = null;
+          setLockPending(true);
+          setCommand(null);
+          setStep(null);
+        }, doorLockPanelWaitMs);
+
+        try {
+          const result = await waitForDoorLock(signal,
+            receipt.msgId ? pollSignal => client.queryCommand(receipt, pollSignal) : undefined,
+            async pollSignal => {
+              const frame = await client.getState(receipt.vehicleId, 3_000);
+              if (pollSignal.aborted || !sameVehicle()) return 'pending';
+              m.showControlState(frame);
+              return matchesReportedCommand(remote, receipt.before, frame, receipt.sentAt) ? 'observed' : 'pending';
+            });
+          if (signal.aborted || !sameVehicle() || result === 'cancelled') return;
+          const success = result === 'confirmed' || result === 'observed';
+          if (result === 'confirmed') m.showConfirmedControl(remote, receipt.before, receipt.sentAt);
+          const label = remote.locked ? '已上锁' : '已解锁';
+          const text = success ? label + ' · 车端已确认' :
+            result === 'failed' ? '车辆未能执行' + (remote.locked ? '上锁' : '解锁') : '车门指令已发送，车辆未确认';
+          if (background) {
+            setLockPending(false);
+            m.setToast(text);
+          } else {
+            setMessage(text);
+            if (success) return 'confirmed';
+            setStep(result === 'failed' ? 'failed' : 'unconfirmed');
+          }
+          return;
+        } finally {
+          clearTimeout(panelTimer);
+          if (lockOperation.current === controller) lockOperation.current = null;
+        }
+      }
       const deadline = Date.now() + 25_000;
       const wait = (delay = 1_600) => new Promise<void>((resolve) => {
         const finish = () => { signal.removeEventListener('abort', finish); clearTimeout(timer); resolve(); };
@@ -182,7 +256,7 @@ function useCommandModel(onClose?: () => void) {
           const [result, matched] = await Promise.all([client.queryCommand(receipt).catch(() => 'pending'), readBack().catch(() => false)]);
           signal.throwIfAborted();
           if (result === 'failed') throw new RemoteCommandError('车辆未能保存预约。');
-          if (matched) { complete(next, preparation ? 'preparationSaved' : 'preheatSaved'); return; }
+          if (matched) return preparation ? 'preparationSaved' : 'preheatSaved';
         }
         void qc.invalidateQueries({ queryKey: key });
         setMessage('云端已受理，暂未读到一致的预约。');
@@ -190,40 +264,56 @@ function useCommandModel(onClose?: () => void) {
         return;
       }
       let delay = 650;
+      let chargeAcknowledged = false;
+      let nextChargeRead = 0;
+      const stopCharge = remote.kind === 'stopCharge';
+      const unlockCharge = remote.kind === 'unlockChargeConnector';
+      if (stopCharge || unlockCharge) delay = 1_600;
       do {
         await wait(delay);
-        delay = 1_600;
+        delay = stopCharge || unlockCharge ? 2_000 : 1_600;
         signal.throwIfAborted();
-        const ack = client.queryCommand(receipt).catch(() => 'pending' as const);
+        const ack: Promise<'confirmed' | 'failed' | 'pending'> = chargeAcknowledged
+          ? Promise.resolve('confirmed') : client.queryCommand(receipt).catch(() => 'pending' as const);
         if (receipt.planPatch) {
           const [result, configured] = await Promise.all([ack, client.confirmChargePlan(m.vehicleId, receipt.planPatch, receipt.plan).catch(() => false)]);
           signal.throwIfAborted();
           if (result === 'failed') throw new RemoteCommandError('车辆未能执行本次操作。');
           if (configured || result === 'confirmed') {
             m.refreshChargePlan();
-            complete(next, configured ? 'saved' : 'confirmed');
-            return;
+            return configured ? 'saved' : 'confirmed';
           }
           continue;
         }
-        const observed = client.getState(m.vehicleId, 5_000).then(frame => {
+        const readState = () => client.getState(m.vehicleId, 5_000).then(frame => {
           if (signal.aborted) return false;
           m.showControlState(frame);
-          const reported = frame.reportedAt ?? 0;
-          return reported > (receipt.before.reportedAt ?? 0) && reported >= receipt.sentAt - 5_000 &&
-            !matchesRemoteState(remote, receipt.before) && matchesRemoteState(remote, frame);
+          return matchesReportedCommand(remote, receipt.before, frame, receipt.sentAt);
         }).catch(() => false);
-        const result = await vehicleFeedback(ack, observed);
+        if (stopCharge || unlockCharge) {
+          const read = Date.now() >= nextChargeRead && (stopCharge || receipt.before.chargeConnectorLocked === true);
+          if (read) nextChargeRead = Date.now() + 4_000;
+          const [result, matched] = await Promise.all([ack, read ? readState() : false]);
+          signal.throwIfAborted();
+          if (result === 'failed') throw new RemoteCommandError('车辆未能执行本次操作。');
+          if (matched || unlockCharge && result === 'confirmed') return 'confirmed';
+          chargeAcknowledged = result === 'confirmed';
+          continue;
+        }
+        const observed = readState();
+        const result = requiresSeatReadback(remote)
+          ? await Promise.all([ack, observed]).then(([status, matched]) => seatCommandFeedback(remote, status, matched))
+          : await vehicleFeedback(ack, observed);
         signal.throwIfAborted();
         if (result === 'failed') throw new RemoteCommandError('车辆未能执行本次操作。');
         if (result !== 'pending') {
           if (result === 'confirmed') m.showConfirmedControl(remote, receipt.before, receipt.sentAt);
-          complete(next, 'confirmed');
-          return;
+          return 'confirmed';
         }
       } while (Date.now() < deadline);
       if (receipt.planPatch) m.refreshChargePlan();
-      setMessage('云端已受理，车辆暂未确认。');
+      setMessage(stopCharge ? '云端已受理，车况暂未确认已停止充电。' :
+        unlockCharge ? '解锁指令已下发，请在车旁确认充电枪是否解锁。' : '云端已受理，车辆暂未确认。');
       setStep('unconfirmed');
     } catch (error) {
       if (signal.aborted) return;
@@ -249,7 +339,7 @@ function useCommandModel(onClose?: () => void) {
       }
     }
   }
-  async function authorizeSend(next: Command, controller: AbortController, method: AuthMethod, authMode: OperationMode) {
+  async function authorizeSend(next: Request, controller: AbortController, method: AuthMethod, authMode: OperationMode) {
     const { signal } = controller;
     setAuthNote('');
     setVerifying(method !== 'password');
@@ -273,7 +363,18 @@ function useCommandModel(onClose?: () => void) {
     if (blocked) { setMessage(blocked[0]); setStep('failed'); return; }
     setStep('sending');
     setPin('');
-    await sendLive(next, password, method !== 'password', authMode, signal);
+    const parts = next.settings ?? [next];
+    for (const [index, part] of parts.entries()) {
+      if (signal.aborted || !sameVehicle()) return;
+      setPartIndex(index);
+      const denied = reason(part.kind);
+      if (denied) { setMessage(denied[0]); setStep('failed'); return; }
+      setStep('sending');
+      const result = await sendLive(part, password, method !== 'password', authMode, signal);
+      if (!result || signal.aborted || !sameVehicle()) return;
+      if (next.settings) part.onComplete?.();
+      if (index === parts.length - 1) complete(next, result);
+    }
   }
   function send(method: AuthMethod = useSaved ? 'saved' : 'password') {
     if (!command || step || operation.current) return;
@@ -281,7 +382,7 @@ function useCommandModel(onClose?: () => void) {
     const blocked = reason(command.kind);
     if (blocked) { setMessage(blocked[0]); setStep('failed'); return; }
     const simulation = latest.current.simulated;
-    if (!simulation && (!command.remote || auth.isLoading || method === 'biometrics' && !useBiometrics || method === 'password' && !validOperationPin(pin))) return;
+    if (!simulation && ((!command.remote && !command.settings) || auth.isLoading || method === 'biometrics' && !useBiometrics || method === 'password' && !validOperationPin(pin))) return;
     const controller = new AbortController();
     operation.current = controller;
     if (!simulation) {
@@ -292,7 +393,12 @@ function useCommandModel(onClose?: () => void) {
     const confirm = () => {
       if (command.stillRequested && !command.stillRequested()) { close(); return; }
       if (latest.current.scenario === 'pending' || reason(command.kind)) { setStep('unconfirmed'); return; }
-      command.apply?.();
+      for (const [index, item] of (command.settings ?? [command]).entries()) {
+        setPartIndex(index);
+        if (reason(item.kind)) { setStep('failed'); return; }
+        item.apply?.();
+        if (command.settings) item.onComplete?.();
+      }
       complete(command, command.kind === 'prepareSchedule' ? 'preparationSaved' : command.kind === 'preheat' ? 'preheatSaved' : 'confirmed');
     };
     after(450, () => {
@@ -340,7 +446,7 @@ function useCommandModel(onClose?: () => void) {
     }
   }
 
-  return { ask, reason, command, step, send, close, check, checking, pin, setPin, message,
+  return { ask, askSettings, reason, command, step, send, close, check, checking, pin, setPin, message, partIndex, lockPending,
     useSaved, useBiometrics, showPassword: () => { setManual(true); setAuthNote(''); }, authNote, verifying,
     loadingAuth: auth.isLoading || mode === 'verify' && savedBioPin && biometrics.isLoading,
     confirmDisabled: auth.isLoading || verifying || !useSaved && !validOperationPin(pin),
@@ -357,7 +463,8 @@ export function CommandProvider({ children, onClose }: { children: ReactNode; on
       <div className="cmd-circle" aria-hidden="true"><span className="cmd-track" /><span className="cmd-spin" />
         <span className="cmd-symbol cmd-source"><Icon name={c.icon} size={26} /></span><span className="cmd-symbol cmd-check"><Icon name="check" size={32} /></span>
         <span className="cmd-symbol cmd-alert"><Icon name="alert" size={27} /></span><span className="cmd-symbol cmd-error"><Icon name="x" size={30} /></span>
-      </div><h2>{c.title}</h2><p className="cmd-status" role="status">{run.message || status[step]}</p>
+      </div><h2>{c.title}</h2><p className="cmd-status" role="status">{c.settings && step !== 'confirmed' &&
+        <>{'已完成 ' + run.partIndex + '/' + c.settings.length + ' · ' + c.settings[run.partIndex].title}<br /></>}{run.message || status[step]}</p>
       {step === 'unconfirmed' || step === 'failed' ? <div className="confirm-btns"><button className="btn ghost" onClick={close}>关闭</button>
         {step === 'unconfirmed' && <button className="btn accent" onClick={() => void run.check()} disabled={run.checking}>{c.kind === 'preheat' || c.kind === 'prepareSchedule' ? '查询预约' : '查询车况'}</button>}</div> : null}
     </Sheet> :
@@ -389,6 +496,7 @@ export function CommandProvider({ children, onClose }: { children: ReactNode; on
 export function useCommands() { return useContext(Context)!; }
 export function ControlNotice() {
   const { reason } = useCommands();
-  const blocked = reason('climate');
+  const blocked = reason();
+  if (blocked?.[1] === '/driving-lock') return <p className="driving-notice" role="status"><Icon name="alert" size={15} /><span>{blocked[0]}</span><Link className="link" to={blocked[1]}>{blocked[2]}</Link></p>;
   return blocked ? <Hint kind="warn" icon="alert"><span>{blocked[0]}</span> <Link className="link" to={blocked[1]}>{blocked[2]}</Link></Hint> : null;
 }

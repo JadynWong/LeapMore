@@ -2,9 +2,11 @@ import 'core-js/web/url';
 import 'core-js/web/url-search-params';
 import { CloudSessionExpired, exchangeCarToken, refreshAccountToken, LiveVehicleClient, RemoteDeliveryUnknown } from '../../src/data/cloud/LiveClient';
 import type { LiveVehicles } from '../../src/data/cloud/LiveClient';
-import { RemoteCommandError } from '../../src/data/cloud/remote';
+import { matchesReportedCommand, requiresSeatReadback, seatCommandFeedback, RemoteCommandError } from '../../src/data/cloud/remote';
 import type { RemoteCommand } from '../../src/data/cloud/remote';
 import { preparationContent, permitsCommand } from '../../src/data/cloud/preparation';
+import { cabinCapabilities, climateFanControl, climateFanLevel } from '../../src/data/cabin';
+import { windowCommandId } from '../../src/data/cloud/windowControl';
 import type { PreparationPreset } from '../../src/data/cloud/preparation';
 import { sha256Hex } from '../../src/data/cloud/liveCrypto';
 
@@ -12,6 +14,7 @@ import { quickClimatePreset } from '../../src/data/cloud/climatePresets';
 
 export interface QuickHost {
   input(): string;
+  credentials?(account: string, device: string): string;
   enteredPin?(): string;
   vault(key: string): string | null;
   session(previous: string, next: string): boolean;
@@ -77,7 +80,11 @@ async function execute(action: string, target: string, approval: string) {
     if (!latest || latest.account.userId !== accountId || latest.deviceId !== deviceId) throw new CloudSessionExpired();
     return latest;
   }
-  if (session.car.expiresAt <= Date.now() + 30_000) {
+  if (typeof QuickHost.credentials === 'function') {
+    const raw = QuickHost.credentials(accountId, deviceId);
+    if (raw === 'auth' || raw === 'binding') throw new CloudSessionExpired();
+    session = JSON.parse(raw) as LiveVehicles;
+  } else if (session.car.expiresAt <= Date.now() + 30_000) {
     if (session.account.expiresAt <= Date.now() + 30_000) {
       const account = await refreshAccountToken(session.account, session.deviceId);
       session = save({ ...session, account });
@@ -100,8 +107,8 @@ async function execute(action: string, target: string, approval: string) {
   try {
     const car = (await client.getVehicles()).find(car => car.id === vehicleId && car.vin === vin);
     if (!car) throw new RemoteCommandError(invalid);
-    const commandId = action.startsWith('prepare') ? 360 : action === 'find' ? 120 : action === 'lock-only' ? 110 : windowPosition ? 230 : 170;
-    if (!permitsCommand(car, commandId)) throw new RemoteCommandError('此车未授权该操作');
+    const commandId = action.startsWith('prepare') ? 360 : action === 'find' ? 120 : action === 'lock-only' ? 110 : windowPosition ? windowCommandId : 170;
+    if (!(windowPosition ? cabinCapabilities(car).action(commandId) : permitsCommand(car, commandId))) throw new RemoteCommandError('此车未授权该操作');
     let command: RemoteCommand;
     if (current.definition) command = { kind: 'prepare', content: preparationContent(current.definition, car) };
     else if (windowPosition) command = { kind: 'window', position: windowPosition };
@@ -117,11 +124,16 @@ async function execute(action: string, target: string, approval: string) {
       } else {
         const on = action === 'climate-on';
         if (fresh && state.climateOn === on) { QuickHost.finish(on ? '空调已开启' : '空调已关闭', ''); return; }
-        command = {kind:'climate', on, temp: state.climateTempC ?? 24, fan: state.climateFan && state.climateFan <= 7 ? state.climateFan : 3, mode:'cool'};
+        command = {kind:'climate', on, temp: state.climateTempC ?? 24, fan: climateFanLevel(car, state.climateFan),
+          mode: climateFanControl(car) === 'auto' ? 'auto' : state.climateMode ?? 'cool'};
       }
     }
     const receipt = await client.sendCommand(vehicleId, command, pin, guard, () => { checkSession(); submitted = true; }, undefined, vin);
-    const ack = await client.queryCommand(receipt).catch(() => 'pending');
+    let ack = await client.queryCommand(receipt).catch(() => 'pending' as const);
+    if (ack === 'confirmed' && requiresSeatReadback(command)) {
+      const matched = await client.getState(vehicleId, 6000).then(frame => matchesReportedCommand(command, receipt.before, frame, receipt.sentAt)).catch(() => false);
+      if (seatCommandFeedback(command, ack, matched) !== 'observed') ack = 'pending';
+    }
     QuickHost.finish(ack === 'confirmed' ? '车辆已确认' : ack === 'failed' ? '车辆执行失败' : '云端已受理，等待车辆确认', '');
   } catch (error) {
     if (error instanceof RemoteCommandError || error instanceof CloudSessionExpired) throw error;

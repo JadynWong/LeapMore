@@ -10,6 +10,7 @@ import { ControlNotice } from './commands';
 import { useVehicleControls } from './controls';
 import { initialPresets, PresetEditor, presetSummary, loadPreparationPresets } from './PreparationPresets';
 import { PreparationSchedules } from './PreparationSchedules';
+import { SentryControl } from './Sentry';
 
 export function VehicleControl() {
   const m = useModelContext();
@@ -28,13 +29,13 @@ function ControlPanel({ scope }: { scope: string }) {
   useEffect(() => { saveSetting(storageKey, saved); window.dispatchEvent(new Event('quick-controls-changed')); }, [storageKey, saved]);
   const [editor, setEditor] = useState<PreparationPreset>();
   const [schedules, showSchedules] = useState(false);
-  const canEdit = m.canSee('control') && (m.simulated || !!m.client);
+  const canEdit = m.canSee('control') && (m.simulated || !!m.client) && (m.cabin.action(360) || m.cabin.action(361));
   const prepareBlock = cmd.reason('prepare');
   const scheduleBlock = cmd.reason('prepareSchedule');
   const options = saved.presets.map(preset => {
     try {
       const content = m.vehicle && preparationContent(preset, m.vehicle);
-      if (content && m.vehicle && allowsPreparationContent(m.vehicle, content, false, m.canSee('location'))) return { preset, content };
+      if (content && m.vehicle && allowsPreparationContent(m.vehicle, content, false, m.canSee('location'), m.cabinReport)) return { preset, content };
     } catch {
       // An invalid saved preset can still be corrected in the editor.
     }
@@ -51,24 +52,22 @@ function ControlPanel({ scope }: { scope: string }) {
   }
   return <div className="page no-nav vehicle-controls">
     <ControlNotice />
-    <Section><button type="button" className="sentry-row construction-sentry" aria-label="哨兵模式" aria-disabled="true" onClick={construction}>
-      <span className="control-icon"><Icon name="shield" size={22} /></span><strong>哨兵模式</strong>
-      <span className="switch" aria-hidden="true" /></button>
+    <Section><SentryControl />
       <div className="proximity-controls" role="group" aria-label="蓝牙控制">{proximityFeatures.map(([id, title, icon]) =>
       <button key={id} type="button" aria-disabled="true" onClick={construction}><Icon name={icon} size={23} /><span>{title}</span></button>)}</div>
     </Section>
-    <Section className="prepare-card" title={<>一键备车<button className="link more" disabled={!canEdit} onClick={() => showManager(true)}><Icon name="climatePresets" size={16} />管理预设</button></>}>
+    {(m.cabin.action(360) || m.cabin.action(361)) && <Section className="prepare-card" title={<>一键备车<button className="link more" disabled={!canEdit} onClick={() => showManager(true)}><Icon name="climatePresets" size={16} />管理预设</button></>}>
       {!!options.length && <div className="prepare-options" aria-label="备车预设" role="group">{options.map(({ preset, content }) =>
         <button type="button" key={preset.id} disabled={!!prepareBlock || !content} onClick={() => {
           if (!content) return;
           setSaved(prev => ({ ...prev, selected: preset.id }));
-          void cmd.ask({ kind: 'prepare', title: '立即备车', icon: 'spark', description: preset.name + ' · ' + presetSummary(preset),
+          void cmd.ask({ kind: 'prepare', title: '立即备车', icon: 'spark', description: preset.name + ' · ' + presetSummary(preset, m.vehicle),
             remote: { kind: 'prepare', content }, apply: () => cmd.applyPreparation(preset) });
         }}><Icon name="spark" size={16} /><span>{preset.name}</span></button>)}</div>}
       {options.some(option => !option.content) && canEdit && <p className="control-help">当前车辆或账号不支持预设中的部分操作。</p>}
-      {prepareBlock && !cmd.reason('climate') && <p className="control-help">{prepareBlock[0]}</p>}
-    </Section>
-    <Section className="schedule-entry"><Row icon="clock" title="预约备车" sub={scheduleBlock?.[0]} disabled={!!scheduleBlock} onClick={() => showSchedules(true)} /></Section>
+      {prepareBlock && !cmd.reason() && <p className="control-help">{prepareBlock[0]}</p>}
+    </Section>}
+    {m.cabin.action(361) && <Section className="schedule-entry"><Row icon="clock" title="预约备车" sub={scheduleBlock?.[0]} disabled={!!scheduleBlock} onClick={() => showSchedules(true)} /></Section>}
     {manager && !editor && <Sheet title="管理备车预设" close={() => showManager(false)} showClose>
       {saved.presets.map(p => <Row key={p.id} icon="spark" label={'编辑' + p.name} title={p.name} right={<Icon name="edit" size={15} />} onClick={() => setEditor(p)} />)}
       <button className="btn accent prep-add" onClick={newPreset}><Icon name="plus" size={17} />新建预设</button>

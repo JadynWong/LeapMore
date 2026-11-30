@@ -1,4 +1,4 @@
-import { cloudFrozenTime, cloudSampleGap, drivingOf, numberOf, parkingConfirmation, position } from '../ha/measurements.ts';
+import { cloudFrozenTime, cloudSampleGap, drivingOf, numberOf, position } from '../ha/measurements.ts';
 import { recordingTime } from './polling.ts';
 import type { Charge, Frame, Reading } from '../ha/measurements.ts';
 import type { CarState } from '../types.ts';
@@ -49,7 +49,7 @@ export function cloudFrame(state: CarState, location: boolean, now = Date.now(),
     Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0) ? { at, lat, lon, coordinate: 'gcj02' } : null;
   const ranges = state.rangeReadings;
   const range = displayedRange(ranges?.evidence ? 'reev' : 'bev', ranges);
-  const data: Reading = { motion: state.isDriving === true ? 'driving' : state.parked ? 'parked' : null,
+  const data: Reading = { motion: state.isDriving === true ? 'driving' : state.gear === 0 && state.parked ? 'parked' : null,
     speed: state.isDriving === false && !state.parked ? null : state.speedKmh, odometer: state.odometer, position,
     soc: socPercent(state.soc), range: state.rangeKm,
     rangeBasis: range.source === 'missing' ? undefined : range.source === 'live' ? 'live' : ranges?.mode + ':' + range.source,
@@ -58,11 +58,10 @@ export function cloudFrame(state: CarState, location: boolean, now = Date.now(),
   return { at, data, ...(pollIntervalMs && { pollIntervalMs }), changed: ['motion', 'speed', 'odometer', 'tracker', 'soc', 'range', 'charge', 'chargeType', 'power', 'batteryMinTemp'] };
 }
 
-// A sleeping vehicle can repeat the same timestamp while its gear or plug state changes.
-// Persist only the confirmed stop, so repeated replies never create track or energy samples.
+// Some vehicles change plug state without advancing the report clock. Only a new
+// plug observation can end a drive at that timestamp. Replaying P provides no new evidence.
 export class RepeatedReportParking {
   private at = 0;
-  private stoppedSince: number | undefined;
   private confirmed = false;
 
   observe(frame: Frame, receivedAt: number): Frame | undefined {
@@ -71,15 +70,12 @@ export class RepeatedReportParking {
     const plugged = driving !== true && ['charging', 'plugged', 'done'].includes(String(frame.data.charge));
     if (frame.at > this.at) {
       this.at = frame.at;
-      this.stoppedSince = driving === false || plugged ? receivedAt : undefined;
       this.confirmed = plugged;
       return;
     }
-    if (driving === true || driving === null && !plugged) { this.stoppedSince = undefined; return; }
-    this.stoppedSince ??= receivedAt;
-    if (!this.confirmed && (plugged || receivedAt - this.stoppedSince >= parkingConfirmation(frame))) {
+    if (!this.confirmed && plugged && Math.abs(receivedAt - frame.at) <= cloudSampleGap) {
       this.confirmed = true;
-      return { at: this.at + 1, tripBoundary: 'parked', changed: [], data: plugged ? { charge: frame.data.charge } : {} };
+      return { at: this.at + 1, tripBoundary: 'parked', changed: [], data: { charge: frame.data.charge } };
     }
   }
 }
@@ -90,7 +86,8 @@ export function appendCloudFrame(previous: Frame[], frame: Frame): Frame[] {
   if (last && last.at >= frame.at) return previous;
   const sameIdle = (f: Frame | undefined) => f && f.data.motion === frame.data.motion && f.data.charge === frame.data.charge &&
     f.data.odometer === frame.data.odometer && f.chargeOnly === frame.chargeOnly;
-  const compact = last && frame.at - last.at <= cloudSampleGap && frame.data.motion === 'parked' &&
+  const anchor = previous.at(-2);
+  const compact = last && anchor && frame.at - anchor.at <= cloudSampleGap && frame.data.motion === 'parked' &&
     ['done', 'plugged', 'unplugged'].includes(String(frame.data.charge)) && sameIdle(last) && sameIdle(previous.at(-2));
   const history = compact ? previous.slice(0, -1) : previous;
   return [...history.filter(f => f.at >= frame.at - 90 * DAY), frame].slice(-40_000);

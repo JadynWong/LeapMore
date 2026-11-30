@@ -102,6 +102,12 @@ final class DirectQuickControl {
             if (current() == null || !("leapmotor-session".equals(key) || key.matches("remote-control:(mode|pin):[0-9a-f]{64}"))) return null;
             try { return LeapVaultPlugin.stored(context, key); } catch (Exception ignored) { return null; }
         }
+        @JavascriptInterface public String credentials(String account,String device) {
+            if (current()==null) return "";
+            try { return RecorderCloud.session(context,account,device,"",false,"").toString(); }
+            catch (RecorderCloud.Failure e) { return e.kind; }
+            catch (Exception e) { return ""; }
+        }
         @JavascriptInterface public boolean session(String previous, String next) {
             return current() != null && LeapVaultPlugin.replaceSession(context, previous, next);
         }

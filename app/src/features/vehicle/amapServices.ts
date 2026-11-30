@@ -50,9 +50,9 @@ function mapPlaces(rows?: PlaceResult[]): AmapPlace[] {
   }).slice(0, 8);
 }
 
-export function useAmapSuggestions(input: string, origin: Point | null, config: ReturnType<typeof useAmapKey>, enabled: boolean) {
+export function useAmapSuggestions(input: string, origin: Point | null, config: ReturnType<typeof useAmapKey>, enabled: boolean, resolveCity: boolean) {
   const { key, revision } = config;
-  const { city, loading: locatingCity } = useAddressAt(origin, enabled, config);
+  const { city, loading: locatingCity } = useAddressAt(resolveCity ? origin : null, enabled, config);
   const keyword = input.trim();
   const [settled, setSettled] = useState(keyword);
   useEffect(() => {

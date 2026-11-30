@@ -1,6 +1,7 @@
 import { Children, isValidElement, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { modelYear } from '../data/vehiclePicture';
 import { Icon } from './Icon';
 import { Sheet, SheetButtons } from './components';
 
@@ -64,10 +65,11 @@ export function YearPicker({ value, years, onValue, disabled }: { value: string;
 }
 function YearForm({ value, years, apply }: { value: string; years: string[]; apply: (year: string) => void }) {
   const [draft, setDraft] = useState(value);
-  return <><form className="choice-entry" onSubmit={e => { e.preventDefault(); if (/^[1-9]\d{3}$/.test(draft)) apply(draft); }}>
-    <input aria-label="输入四位年份" inputMode="numeric" placeholder="输入四位年份" maxLength={4} value={draft}
+  const year = modelYear(draft);
+  return <><form className="choice-entry" onSubmit={e => { e.preventDefault(); if (year) apply(String(year)); }}>
+    <input aria-label="输入年款" inputMode="numeric" placeholder="例如 24 或 2024" maxLength={4} value={draft}
       onFocus={e => e.currentTarget.select()} onChange={e => setDraft(e.target.value.replace(/\D/g, ''))} />
-    <button className="btn accent sm" disabled={!/^[1-9]\d{3}$/.test(draft)}>确定</button></form>
+    <button className="btn accent sm" disabled={!year}>确定</button></form>
     {years.length > 0 && <><h3 className="choice-caption">商城年款</h3><OptionList>{years.map(y =>
       <Choice key={y} value={y} active={y === value} choose={() => apply(y)}>{y} 款</Choice>)}</OptionList></>}</>;
 }

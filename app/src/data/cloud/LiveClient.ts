@@ -1,23 +1,31 @@
+import { cabinMemoryKey, rememberedCabin } from '../cabinMemory';
+import { cabinCapabilities, cabinLimits, readCabin, seats, seatFolded, seatReading, shortcutRight, validClimate } from '../cabin.ts';
 import type { LoginStage } from '../serviceFailure';
 import { ServiceFailure } from '../serviceFailure';
 import md5 from 'blueimp-md5';
 import { diagnosticFamily, diagnosticYear } from '../modelDiagnostics';
+import { modelYear, pictureUrls } from '../vehiclePicture';
 import type { ModelTrace } from '../modelDiagnostics';
 import type { Capability, CarState, EnergyDay, Vehicle, VehicleClient } from '../types';
 import { numberOf } from '../ha/measurements';
 import { displayedRange, namedPowertrain, powertrainRanges } from '../powertrain';
 import { energyRankOf } from '../energyRank';
-import { periodStart } from '../recordPeriod';
 import { maskPhone } from '../phoneMask';
 import { socPercent } from '../vehicleEnergy';
 import type { Charge } from '../ha/measurements';
-import { readDataset, saveDataset } from '../localDatabase';
+import { readDataset, updateDataset } from '../localDatabase';
 import { cloudDay, dayStart, energyParts, officialCharge, vehicleTimestamp } from './records';
 import { CloudRateLimited, vehicleRateLimited } from './polling';
 import { ACCOUNT_BASE, APP_SUBVERSION, APP_VERSION, GLOBAL_HOST, GLOBAL_BASE, CAR_BASE, deriveHkdfKeyHex, hmacSha256Hex, randomDeviceId, rsaEncryptPhone, sha256Hex, sortAndConcat } from './liveCrypto';
 import { requestBinary, requestJson, vehicleServiceOrigin } from './liveHttp';
 import { chargePlanState, chargeRepeatDays, encodeRemote, encryptOperationPin, needsParkingSentry, OperationPinRejected, RemoteCommandError } from './remote';
 import type { ChargePlanPatch, RemoteCommand } from './remote';
+import { chargeControlId, chargeControlReady, permitsChargeControl } from './chargeControl';
+import { sentryAccessIssue } from './sentryControl';
+import { supportsWindowModes, windowCommandId } from './windowControl';
+import { controlReceipt, controlResult, doorLockCommandId } from './controlReceipts';
+import type { ControlResult } from './controlReceipts';
+import { availableClimatePresets } from './climatePresets';
 import { hasT03Telemetry, normalizeT03, t03Timestamp } from './t03';
 import { allowsPreparationContent, applyPreparationEdit, permitsCommand, readPreparationPlans } from './preparation';
 import { allowsPreheat, preheatCommandId, preparePreheatEdit, readPreheatEntries } from './preheat';
@@ -46,7 +54,15 @@ export class CloudSessionExpired extends ServiceFailure {
   constructor(status?: number, code?: number) { super('auth', status, code); }
 }
 export class CarPictureOnly extends Error {
-  constructor() { super('零跑云本次仅提供 2D 外观。'); }
+  readonly picture: PictureManifest;
+  constructor(picture: PictureManifest) { super('零跑云本次仅提供 2D 外观。'); this.picture = picture; }
+}
+type PictureManifest = { urls: string[]; carType?: string; year?: number };
+
+function checkPictureVin(expected: string, ...payloads: Record<string, unknown>[]) {
+  for (const { vin } of payloads) {
+    if (typeof vin === 'string' && vin.trim() && vin.trim().toUpperCase() !== expected.toUpperCase()) throw new ServiceFailure('mismatch');
+  }
 }
 export class RemoteDeliveryUnknown extends Error {}
 const remoteTimeout = 6_000;
@@ -76,7 +92,8 @@ function sharedGrants(raw: Record<string, unknown>) {
   const commands = new Set(permissionCodes(raw.rightList));
   const views = new Set(permissionCodes(raw.viewPermissionList ?? raw.carPermissionList ?? raw.permissionList));
   return {
-    control: ['120', '130', String(preheatCommandId), '170', '190', '230', '240', '301', '320', '360', '361', '370', '440', '480'].some(code => commands.has(code)),
+    control: ['120', '130', String(preheatCommandId), '170', '190', String(chargeControlId.unlockChargeConnector), String(chargeControlId.stopCharge),
+      String(windowCommandId), '240', '301', '320', '360', '361', '370', '440', '480'].some(code => commands.has(code)),
     location: views.has('310'),
     mileage: views.has('305'),
   };
@@ -251,6 +268,12 @@ function rawNum(raw: Record<string, unknown>, id: string): number | null {
   return num(raw[id]);
 }
 
+function binarySignal(reading: unknown) {
+  if (typeof reading === 'boolean') return reading;
+  const value = num(reading);
+  return value === 0 ? false : value === 1 ? true : null;
+}
+
 function heatingSwitch(raw: Record<string, unknown>, id: string): boolean | null {
   const reading = raw[id];
   if (typeof reading === 'boolean') return reading;
@@ -268,22 +291,25 @@ function climateSetpoint(raw: Record<string, unknown>) {
 
 function mapVehicle(raw: Record<string, unknown>): Vehicle {
   const type = String(raw.carType || raw.carTypeCode || raw.series || '');
-  const abilities = raw.carPer ?? raw.abilities ?? raw.ability;
+  const abilities = raw.abilities ?? raw.ability ?? raw.carPer;
+  const layout = num(raw.seatLayout);
   return {
     id: String(raw.carId || raw.id || raw.vin || ''),
     vin: String(raw.vin || raw.carVin || raw.carvin || ''),
     nickname: String(raw.nickName || raw.vinNickname || raw.name || '我的零跑'),
     model: String(raw.seriesName || type || '零跑'),
-    carType: typeof raw.carType === 'string' && raw.carType.trim() ? raw.carType.trim().toUpperCase() : undefined,
-    abilities: permissionCodes(abilities),
-    commandRights: permissionCodes(raw.rightList),
-    year: Number(raw.year || 0),
+    carType: String(raw.carType || raw.carTypeCode || '').trim().toUpperCase() || undefined,
+    abilities: abilities == null ? undefined : permissionCodes(abilities),
+    abilitySource: raw.abilities != null || raw.ability != null ? 'abilities' : 'legacy',
+    seatLayout: layout != null && Number.isInteger(layout) ? layout : undefined, hvac: cabinLimits(raw.funcConfig),
+    commandRights: raw.rightList == null ? undefined : permissionCodes(raw.rightList),
+    year: modelYear(raw.year, raw.vehicleYear, raw.carYear, type) ?? 0,
     declaredPowertrain: namedPowertrain(type + ' ' + String(raw.seriesName ?? '')),
     source: 'live',
   };
 }
 
-function mapState(vehicleId: string, vin: string, payload: Record<string, unknown>, t03: boolean): CarState {
+export function mapState(vehicleId: string, vin: string, payload: Record<string, unknown>, t03: boolean): CarState {
   const data = record(payload.data);
   const signalMap = record(data.signalMap);
   const signal = record(data.signal);
@@ -298,25 +324,36 @@ function mapState(vehicleId: string, vin: string, payload: Record<string, unknow
   const range = displayedRange(ranges.evidence ? 'reev' : 'bev', ranges);
   const fuel = rawNum(raw, '3235');
   const speed = rawNum(raw, '1319');
+  const acMode = rawNum(raw, '3713');
   const gear = rawNum(raw, '1010');
-  const windowPercent = ['644', '865', '645', '866'].map(id => rawNum(raw, id)).map(value => value !== null && value >= 0 && value <= 100 ? value : null);
-  const windows = ['1693', '1694', '1695', '1696'].map((id, i) => rawNum(raw, id) ?? windowPercent[i] ?? null);
+  const windowFlags = ['1693', '1694', '1695', '1696'].map(id => {
+    if (typeof raw[id] === 'boolean') return raw[id];
+    const value = rawNum(raw, id);
+    return value !== null && value >= 0 ? value > 0 : null;
+  });
+  const windowPercent = ['644', '865', '645', '866'].map((id, index) => {
+    const value = rawNum(raw, id);
+    const flag = windowFlags[index];
+    return value !== null && value >= 0 && value <= 100 && (flag === null || flag === (value > 0)) ? value : null;
+  });
+  const windows = windowFlags.map((flag, index) => flag ?? (windowPercent[index] === null ? null : windowPercent[index] > 0));
   if (!(t03 ? hasT03Telemetry(raw) : Object.keys(raw).some(key => /^\d+$/.test(key)))) throw new ServiceFailure('empty');
   const tirePressureKpa = ['2646', '2653', '2660', '2667'].map(id => rawNum(raw, id));
-  const plug = rawNum(raw, '47');
+  const plug = binarySignal(raw['47']);
   const connection = rawNum(raw, '1149');
   const voltage = rawNum(raw, '1177');
   const current = rawNum(raw, '1178');
-  const dc = rawNum(raw, '1197');
+  const dc = binarySignal(raw['1197']);
+  const chargeConnectorLocked = binarySignal(raw['94']);
   const chargePower = voltage !== null && current !== null && voltage > 0 ? Math.abs(voltage * current) / 1000 : null;
   const isDriving = gear === 1 || gear === 3 || (speed !== null && speed > 0);
   const stationaryGear = gear === 0 || gear === 2;
   const parked = !isDriving && (stationaryGear || speed === 0);
-  const connected = plug === 1 || dc === 1 || (connection !== null && connection >= 1 && connection <= 4);
+  const connected = plug === true || dc === true || chargeConnectorLocked === true || connection === 6 ||
+    (connection !== null && connection >= 1 && connection <= 4);
   const charging = !isDriving && (connection === 1 || parked && connection === null && connected && chargePower !== null && chargePower > 0 && chargePower <= 400)
     ? 'charging' as const
-    : (!isDriving && connected ? 'plugged' as const : 'unplugged' as const);
-  const lock = rawNum(raw, '1298');
+    : (!isDriving && connected ? connection === 2 ? 'done' as const : 'plugged' as const : 'unplugged' as const);
   const trunk = rawNum(raw, '1281');
   const sunshade = rawNum(raw, '1724');
   const latitude = rawNum(raw, '3') ?? rawNum(raw, '3725') ?? rawNum(raw, '2190');
@@ -333,10 +370,10 @@ function mapState(vehicleId: string, vin: string, payload: Record<string, unknow
     soc, rangeKm: range.km, rangeReadings: ranges,
     fuelPercent: fuel,
     fuelRangeKm: ranges.fuel,
-    sentry: rawNum(raw, '3636') === 1 ? true : rawNum(raw, '3636') === 0 ? false : null,
-    locked: lock == null ? null : lock === 1,
+    sentry: binarySignal(raw['3636']),
+    locked: binarySignal(raw['1298']),
     trunkOpen: trunk == null ? null : trunk === 1,
-    windowOpen: [...windows, ...windowPercent].some(x => x !== null && x > 0) ? true : windows.every(x => x === 0) ? false : null,
+    windowOpen: windows.includes(true) ? true : windows.every(open => open === false) ? false : null,
     windowPercent,
     sunshadeOpen: sunshade === null || sunshade < 0 || sunshade > 100 ? null : sunshade > 0,
     sunshadePercent: sunshade,
@@ -345,13 +382,16 @@ function mapState(vehicleId: string, vin: string, payload: Record<string, unknow
     batteryHeating: raw['1186'] === true || rawNum(raw, '1186') === 1,
     outsideTempC: null,
     tirePressureKpa,
-    charging: [plug, connection, dc].every(x => x === null) ? 'unknown' : charging,
+    charging: [plug, connection, dc, chargeConnectorLocked].every(x => x === null) ? 'unknown' : charging,
     chargingPowerKw: charging === 'charging' && chargePower !== null && chargePower > 0 && chargePower <= 400 ? chargePower : null,
-    chargeType: dc === 1 ? 'dc' : dc === 0 && plug === 1 ? 'ac' : undefined,
+    chargeType: dc === true ? 'dc' : plug === true ? 'ac' : undefined,
+    chargeStatusCode: connection, chargeConnectorLocked,
     remainingChargeMinutes: rawNum(raw, '1200'),
     healthCharging: rawNum(raw, '48') === null ? null : rawNum(raw, '48') === 1,
     climateOn: rawNum(raw, '1938') === null ? null : rawNum(raw, '1938') === 1,
+    climateMode: acMode === 1 ? 'cool' : acMode === 3 ? 'heat' : acMode === 4 ? 'vent' : null,
     climateTempC: climateSetpoint(raw), climateFan: rawNum(raw, '1941'),
+    ...readCabin(raw, data),
     seatHeat: rawNum(raw, '2100'), seatVent: rawNum(raw, '2101'),
     steeringHeat: heatingSwitch(raw, '1816'),
     mirrorHeat: mirrorLeft === true || mirrorRight === true ? true : mirrorLeft === false && mirrorRight === false ? false : null,
@@ -369,6 +409,7 @@ export class LiveVehicleClient implements VehicleClient {
   private readonly t03Routes = new Map<string, { base: string; form: boolean; expires: number }>();
   private readonly t03ProbeAfter = new Map<string, number>();
   private readonly appointmentRoutes = new Map<string, { base: string; expires: number }>();
+  private readonly lockResultRoutes = new Map<string, { kind: 'owner' | 'regional'; base: string; expires: number }>();
   constructor(private readonly car: CarLogin, private readonly account: AccountLogin, private readonly deviceId: string, vehicles: Vehicle[] = []) {
     for (const vehicle of vehicles) this.vehiclesById.set(vehicle.id, vehicle);
   }
@@ -472,16 +513,12 @@ export class LiveVehicleClient implements VehicleClient {
     return vehicle?.carType || diagnosticFamily(vehicle?.model);
   }
 
-  async getCarPicture(vehicleId: string): Promise<string | null> {
+  async getCarPictures(vehicleId: string): Promise<string[]> {
     const vin = await this.resolveVin(vehicleId);
-    const res = await this.carGet('v3/api/carpicture/key', { vin }, vin, false, undefined, this.pictureCarType(vehicleId));
-    for (const payload of [record(res.data), res]) {
-      for (const key of ['shareBindUrl', 'url', 'imageUrl', 'picUrl', 'carPic']) {
-        const value = payload[key];
-        if (typeof value === 'string' && /^https?:\/\//i.test(value.trim())) return value.trim().replace(/^http:/i, 'https:');
-      }
-    }
-    return null;
+    const res = await this.carGet('v3/api/carpicture/key', { vin }, vin, true, undefined, this.pictureCarType(vehicleId));
+    const data = record(res.data);
+    checkPictureVin(vin, data, res);
+    return pictureUrls(data, res);
   }
 
   private async getChargePlan(vehicleId: string, timeoutMs = 20_000) {
@@ -555,44 +592,56 @@ export class LiveVehicleClient implements VehicleClient {
   }
 
   async get3DInfo(vehicleId: string): Promise<{ modelType: number; previewUrl: string | null }> {
-    const { data } = await this.get3DManifest(vehicleId);
-    const url = typeof data.shareBindUrl === 'string' ? data.shareBindUrl.replace(/^http:/, 'https:') : null;
-    return { modelType: Number(data.modelType || 0), previewUrl: url };
+    const { data, picture } = await this.get3DManifest(vehicleId);
+    return { modelType: Number(data.modelType || 0), previewUrl: picture.urls[0] ?? null };
   }
 
-  async get3DManifest(vehicleId: string, trace?: ModelTrace) {
+  async getPictureManifest(vehicleId: string) {
+    return (await this.get3DManifest(vehicleId, undefined, 'picture')).picture;
+  }
+
+  async get3DManifest(vehicleId: string, trace?: ModelTrace, purpose: 'model' | 'picture' = 'model') {
     trace?.('key');
     const vin = await this.resolveVin(vehicleId);
     const carType = this.pictureCarType(vehicleId);
     const endpoint = 'v3/api/carpicture/3d/key';
     const manifest = async (params: Record<string, string>) => {
       const response = await this.carGet(endpoint, params, vin, true, undefined, carType);
-      const data = record(response.data), model = record(data.modelParam);
+      const nested = record(response.data);
+      const data = Object.keys(nested).length ? nested : response;
+      checkPictureVin(vin, nested, response);
+      const model = record(data.modelParam);
+      const picture: PictureManifest = { urls: pictureUrls(nested, response),
+        carType: typeof model.carType === 'string' ? model.carType : undefined, year: modelYear(model.year) };
       const modelType = Number(data.modelType), version = String(data.modelVersion ?? '');
       trace?.('manifest', { httpStatus: num(response._status) ?? undefined, modelType: [1, 2, 3].includes(modelType) ? modelType : undefined,
         modelVersion: /^\d{1,4}(?:\.\d{1,4}){0,3}$/.test(version) ? version : undefined,
         hasH5Key: !!data.h5Key, hasSrcKey: !!data.srcKey, hasCarType: !!model.carType, hasYear: model.year != null && model.year !== '',
         family: diagnosticFamily(model.carType), year: diagnosticYear(model.year) });
-      return data;
+      return { data, picture };
     };
-    let data = await manifest({ vin, deviceID: this.deviceId, osVersion: '120.0.6099.230' });
-    if (![data.h5Key, data.srcKey, Object.keys(record(data.modelParam)).length, data.modelType, data.modelVersion].some(Boolean)) {
+    let result = await manifest({ vin, deviceID: this.deviceId, osVersion: '120.0.6099.230' });
+    const { data, picture } = result;
+    if (!(purpose === 'picture' && picture.urls.length) &&
+        ![data.h5Key, data.srcKey, Object.keys(record(data.modelParam)).length, data.modelType, data.modelVersion].some(Boolean)) {
       trace?.('fallback');
-      data = await manifest({ vin });
+      result = await manifest({ vin });
+      result.picture.urls = [...new Set([...picture.urls, ...result.picture.urls])];
     }
-    return { data, vin, carType };
+    return { ...result, vin, carType };
   }
 
   async get3DPackages(vehicleId: string, trace?: ModelTrace): Promise<{ h5: ArrayBuffer; src: ArrayBuffer; modelParam: Record<string, unknown> }> {
-    const { data, vin, carType } = await this.get3DManifest(vehicleId, trace);
+    const { data, picture, vin, carType } = await this.get3DManifest(vehicleId, trace);
     const h5Key = String(data.h5Key || '');
     const srcKey = String(data.srcKey || '');
     const modelParam = record(data.modelParam);
-    if (Number(data.modelType) === 2) {
+    const hasPackages = Number(data.modelType) !== 1 && !!h5Key && !!srcKey && !!modelParam.carType && modelParam.year != null && modelParam.year !== '';
+    if (Number(data.modelType) === 2 || !hasPackages && picture.urls.length > 0) {
       trace?.('unavailable');
-      throw new CarPictureOnly();
+      throw new CarPictureOnly(picture);
     }
-    if (Number(data.modelType) === 1 || !h5Key || !srcKey || !modelParam.carType || modelParam.year == null || modelParam.year === '') {
+    if (!hasPackages) {
       trace?.('unavailable');
       throw new Error('零跑云未提供本车的 3D 素材。');
     }
@@ -624,13 +673,14 @@ export class LiveVehicleClient implements VehicleClient {
 
   async getCapabilities(vehicleId: string): Promise<Capability[]> {
     const vehicle = this.vehiclesById.get(vehicleId);
+    const cabin = cabinCapabilities(vehicle && { ...vehicle, cabinEvidence: rememberedCabin(cabinMemoryKey(this.account.userId, vehicle.vin)) });
     return [
-      { key: 'lock', label: '车门锁', status: 'available' },
-      { key: 'windows', label: '车窗', status: 'available' },
-      { key: 'trunk', label: '后备箱', status: 'available' },
-      { key: 'climate', label: '空调', status: 'available' },
-      { key: 'seat_heat', label: '座椅加热', status: 'available' },
-      { key: 'sentry', label: '哨兵模式', status: vehicle?.boundOwner && permitsCommand(vehicle, 400) ? 'available' : 'unavailable' },
+      { key: 'lock', label: '车门锁', status: cabin.action(110) ? 'available' : 'unavailable' },
+      { key: 'windows', label: '车窗', status: cabin.action(windowCommandId) ? 'available' : 'unavailable' },
+      { key: 'trunk', label: '后备箱', status: cabin.action(130) ? 'available' : 'unavailable' },
+      { key: 'climate', label: '空调', status: cabin.action(170) ? 'available' : 'unavailable' },
+      { key: 'seat_heat', label: '座椅加热', status: seats.some(s => cabin.seat(s.position, 'heat').writable) ? 'available' : 'unavailable' },
+      { key: 'sentry', label: '哨兵模式', status: sentryAccessIssue(vehicle) ? 'unavailable' : 'available' },
       { key: 'tpms', label: '胎压', status: 'signal_missing' },
     ];
   }
@@ -643,26 +693,50 @@ export class LiveVehicleClient implements VehicleClient {
       throw new RemoteCommandError('当前车辆没有授予此项操作权限。');
     }
     if (command.kind === 'preheat' && !allowsPreheat(vehicle)) throw new RemoteCommandError('当前车辆没有授予电池预热预约权限。');
+    if (command.kind === 'sentry') {
+      const issue = sentryAccessIssue(vehicle);
+      if (issue) throw new RemoteCommandError(issue);
+    }
+    const chargeAction = command.kind === 'stopCharge' || command.kind === 'unlockChargeConnector' ? command.kind : null;
+    if (chargeAction && !permitsChargeControl(vehicle, chargeAction)) throw new RemoteCommandError('当前车辆或账号未授权此项充电操作。');
     const { vin, carType } = vehicle;
     const before = await this.getState(vehicleId, remoteTimeout);
     signal.throwIfAborted();
     if (before.isDriving || !before.stationaryGear) throw new RemoteCommandError('未确认车辆已驻车。请停车挂 P 挡并刷新车况。');
+    if (chargeAction && (before.freshness !== 'fresh' || !chargeControlReady(chargeAction, before))) {
+      throw new RemoteCommandError(chargeAction === 'stopCharge' ? '未确认车辆正在充电，请刷新车况。' : '请先结束充电，并确认交流充电枪仍处于锁止状态。');
+    }
+    const cabinVehicle = { ...vehicle, cabinEvidence: rememberedCabin(cabinMemoryKey(this.account.userId, vin), before) };
+    const cabin = cabinCapabilities(cabinVehicle);
+    if (command.kind === 'seat' && seatFolded(before, command.position ?? 'driver')) throw new RemoteCommandError('该侧二排座椅已折叠，无法调节。');
+    const right = shortcutRight(command.kind);
+    if (command.kind === 'window' && (command.position === 'full' || command.position === 'half' && !supportsWindowModes(vehicle))) {
+      throw new RemoteCommandError('当前车型不支持这个车窗档位。');
+    }
+    if (right && !cabin.action(right) ||
+        command.kind === 'climate' && command.on && (!validClimate(vehicle, command.temp, command.fan) ||
+          command.preset && !availableClimatePresets(vehicle).some(([, , settings]) => settings.mode === command.mode)) ||
+        command.kind === 'seat' && (!cabin.seat(command.position ?? 'driver', command.feature === 'seat' ? 'heat' : 'vent').writable ||
+          seatReading(before, command.position ?? 'driver', command.feature === 'seat' ? 'heat' : 'vent') == null) ||
+        command.kind === 'cabinHeat' && !cabin.heater(command.feature).writable) {
+      throw new RemoteCommandError('当前配置或账号授权不支持此操作。');
+    }
     if (command.kind === 'cabinHeat' && before[command.feature] == null) throw new RemoteCommandError('车辆暂未返回此项加热功能的状态。');
-    if (command.kind === 'sentry' && (!vehicle.boundOwner || !permitsCommand(vehicle, 400) || before.sentry == null)) {
-      throw new RemoteCommandError('哨兵模式需要主账号授权和有效的车辆状态。');
+    if (command.kind === 'sentry' && (before.sentry == null || before.freshness !== 'fresh')) {
+      throw new RemoteCommandError('哨兵状态待确认，请刷新车况。');
     }
     if (command.kind === 'sentry' && command.onlyWhenParkedOff && !needsParkingSentry(before)) {
       throw new RemoteCommandError(before.sentry ? '车辆哨兵已开启。' : '未确认本次驻车的哨兵状态。');
     }
     const preparation = command.kind === 'prepare' || command.kind === 'prepareSchedule';
     if (preparation && !permitsCommand(vehicle, command.kind === 'prepare' ? 360 : 361)) throw new RemoteCommandError('本账号没有此项备车权限。');
-    if (command.kind === 'prepare' && !allowsPreparationContent(vehicle, command.content, false, !vehicle.shared || !!vehicle.grants?.location)) {
+    if (command.kind === 'prepare' && !allowsPreparationContent(cabinVehicle, command.content, false, !vehicle.shared || !!vehicle.grants?.location, before)) {
       throw new RemoteCommandError('当前车辆或账号不支持预设中的操作。');
     }
     const base = preparation ? await this.appointmentOrigin(vehicle, remoteTimeout) : CAR_BASE;
     const planPatch = command.kind === 'charge' && 'plan' in command ? command.plan : null;
     const plan = planPatch ? await this.getChargePlan(vehicleId, remoteTimeout) : {};
-    const standard = command.kind === 'preheat' || command.kind === 'prepareSchedule' ? null : encodeRemote(command, plan);
+    const standard = command.kind === 'preheat' || command.kind === 'prepareSchedule' ? null : encodeRemote(command, plan, vehicle);
     const password = await encryptOperationPin(pin, this.car.accessToken);
     const post = async (path: string, payload: Record<string, string>, sending = false) => {
       const headers = await signedHeaders(this.car, this.account, this.deviceId, payload, vin, carType);
@@ -696,7 +770,7 @@ export class LiveVehicleClient implements VehicleClient {
       ? preparePreheatEdit(await this.readPreheatControls(vehicle, remoteTimeout), command.edit, vin) : null;
     const schedule = command.kind === 'prepareSchedule'
       ? applyPreparationEdit(await this.getPreparationSchedules(vehicleId, remoteTimeout), command.edit, vin) : null;
-    if (schedule?.target?.enable && !allowsPreparationContent(vehicle, schedule.target.datacontent, true, !vehicle.shared || !!vehicle.grants?.location)) {
+    if (schedule?.target?.enable && !allowsPreparationContent(cabinVehicle, schedule.target.datacontent, true, !vehicle.shared || !!vehicle.grants?.location)) {
       throw new RemoteCommandError('当前车辆或账号不支持预约中的操作。');
     }
     const encoded = standard ?? (schedule ? { id: 361, state: { controls: schedule.controls } } : { id: preheatCommandId, state: { controls: preheat!.controls } });
@@ -711,19 +785,69 @@ export class LiveVehicleClient implements VehicleClient {
       ? post('v3/api/healthyCharging/control', { carvin: vin, state: String(encoded.state), oppwd: password }, true)
       : post('v3/api/appremotectl', payload, true));
     requireApproval(response, false);
-    const msgId = typeof response.data === 'string' ? response.data : record(response.data).msgID ?? record(response.data).msgId;
-    return { vehicleId, vin, carType, before, sentAt, base, planPatch, plan, preparationTarget: schedule, preheatTarget: preheat?.plan, msgId: typeof msgId === 'string' ? msgId : null };
+    return { vehicleId, vin, carType, before, sentAt, base, planPatch, plan, commandId: encoded.id,
+      preparationTarget: schedule, preheatTarget: preheat?.plan, ...controlReceipt(response) };
   }
 
-  async queryCommand(receipt: Awaited<ReturnType<LiveVehicleClient['sendCommand']>>) {
+  async queryCommand(receipt: Awaited<ReturnType<LiveVehicleClient['sendCommand']>>, signal?: AbortSignal): Promise<ControlResult> {
     if (!receipt.msgId) return 'pending';
+    if (receipt.commandId === doorLockCommandId) return this.queryDoorLock(receipt, receipt.msgId, signal);
     const res = await this.carGet('v3/api/appremotectl/query', { msgID: receipt.msgId }, receipt.vin, false, remoteTimeout, receipt.carType, receipt.base);
-    const data = record(res.data);
-    const value = data.status ?? data.result;
-    const status = String(value ?? '').toLowerCase();
-    if (['success', 'true'].includes(status)) return 'confirmed';
-    if (['fail', 'failed', 'false'].includes(status)) return 'failed';
+    const numeric = receipt.commandId === chargeControlId.stopCharge || receipt.commandId === chargeControlId.unlockChargeConnector;
+    return controlResult(res, numeric) ?? 'pending';
+  }
+
+  private async queryDoorLock(receipt: Awaited<ReturnType<LiveVehicleClient['sendCommand']>>, msgID: string, signal?: AbortSignal) {
+    const { vin, carType, base } = receipt;
+    const timeoutMs = 2_500;
+    const key = vin + (receipt.regionalResult ? ':event' : ':message');
+    const known = this.lockResultRoutes.get(key);
+    const cached = known && known.expires > Date.now() ? known : undefined;
+    const preferred = cached?.kind ?? 'regional';
+
+    for (const kind of [preferred, preferred === 'owner' ? 'regional' : 'owner'] as const) {
+      signal?.throwIfAborted();
+      try {
+        let origin = base;
+        let response: Record<string, unknown>;
+        if (kind === 'regional') {
+          origin = cached?.kind === 'regional' ? cached.base : await this.lockResultOrigin(vin, carType, timeoutMs);
+          signal?.throwIfAborted();
+          const params = { msgID, timespan: String(Date.now()),
+            nonce: String(1_000_000 + crypto.getRandomValues(new Uint32Array(1))[0]! % 9_000_000), deviceID: this.deviceId };
+          const query = { ...params, signStr: md5(sortAndConcat({ ...params, token: this.account.token })).slice(8, 24) };
+          const headers = await signedHeaders(this.car, this.account, this.deviceId, query, vin, carType);
+          signal?.throwIfAborted();
+          response = await requestJson('GET', origin + '/app/app-control-service/v3/api/appremotectl/query?' + new URLSearchParams(query),
+            { headers: { ...accountHeaders(this.deviceId), ...headers, 'XFX-CDN-CROSS-NODE': this.account.token }, timeoutMs });
+          requireCloudResponse(response);
+        } else {
+          response = await this.carGet('v3/api/appremotectl/query', { msgID }, vin, false, timeoutMs, carType, base);
+        }
+        signal?.throwIfAborted();
+        const result = controlResult(response, true);
+        if (result === undefined) continue;
+        this.lockResultRoutes.set(key, { kind, base: origin, expires: Date.now() + 300_000 });
+        return result;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!(error instanceof ServiceFailure) || error.kind !== 'response' &&
+            ![404, 405, 501].includes(error.httpStatus ?? 0) && error.businessCode !== 100) throw error;
+      }
+    }
     return 'pending';
+  }
+
+  private async lockResultOrigin(vin: string, carType: string | undefined, timeoutMs: number) {
+    const params = { vin };
+    const headers = await signedHeaders(this.car, this.account, this.deviceId, params, vin, carType);
+    const response = await requestJson('GET', GLOBAL_BASE + 'v1/vehicle/getCarRoute?' + new URLSearchParams(params), { headers, timeoutMs });
+    requireCloudResponse(response);
+    const data = record(response.data);
+    if (data.vin && String(data.vin).trim().toUpperCase() !== vin.toUpperCase()) throw new ServiceFailure('mismatch');
+    const origin = vehicleServiceOrigin(data.appRegion);
+    if (!origin) throw new ServiceFailure('response');
+    return origin;
   }
 
   async confirmChargePlan(vehicleId: string, patch: ChargePlanPatch, before: Record<string, unknown>) {
@@ -744,6 +868,7 @@ export class LiveVehicleClient implements VehicleClient {
     const statusKey = `cloud-energy:${this.account.userId}:${vehicleId}`;
     type DayCache = Record<string, { kwh: number; fetched: number }>;
     const cache = await readDataset<DayCache>(statusKey).catch(() => undefined) ?? {};
+    const updates: DayCache = {};
     const res = await this.carGet('v3/api/drivingrecord/mileage/energy/detail', {
       vin, begintime: String(begin), endtime: String(end),
     }, vin, true).catch(error => {
@@ -764,16 +889,15 @@ export class LiveVehicleClient implements VehicleClient {
       const day = cloudDay(at);
       const cached = cache[day];
       const km = mileage.get(day) ?? null;
-      let kwh = cached?.kwh ?? null;
-      if (!unavailable && (!cached || at === today && end - cached.fetched >= 30 * 60_000)) {
+      // A value fetched before the next midnight covers only part of that day.
+      const usable = cached && (at === today || cached.fetched >= at + 86_400_000);
+      let kwh = usable ? cached.kwh : null;
+      if (!unavailable && (!usable || at === today && end - cached.fetched >= 30 * 60_000)) {
         try {
-          const reply = await this.carGet('v3/api/drivingrecord/getLastweekEC', {
-            carvin: vin, begintime: String(Math.floor(at / 1000)), endtime: String(Math.floor(Math.min(end, at + 86_400_000 - 1) / 1000)),
-          }, vin, true);
-          const total = energyParts(record(reply.data)).total;
+          const { total } = await this.readEnergyParts(vin, at, Math.min(end, at + 86_400_000 - 1));
           if (total !== null) {
             kwh = total;
-            cache[day] = { kwh, fetched: end };
+            updates[day] = { kwh, fetched: end };
           }
         } catch (error) {
           if (error instanceof CloudSessionExpired) throw error;
@@ -784,13 +908,19 @@ export class LiveVehicleClient implements VehicleClient {
     }
     const keepDays = cloudDay(today - 400 * 86_400_000);
     signal?.throwIfAborted();
-    await saveDataset(statusKey, Object.fromEntries(Object.entries(cache).filter(([day]) => day >= keepDays))).catch(() => {});
+    if (Object.keys(updates).length) await updateDataset<DayCache>(statusKey, previous => {
+      const merged = Object.fromEntries(Object.entries(previous ?? {}).filter(([day]) => day >= keepDays));
+      for (const [day, entry] of Object.entries(updates)) {
+        if (!merged[day] || merged[day].fetched <= entry.fetched) merged[day] = entry;
+      }
+      return merged;
+    }).catch(() => {});
     if (!res && rows.every(row => row.kwh === null)) throw new Error('暂时无法读取零跑云能耗。');
     return rows.reverse();
   }
   async getMileageSummary(vehicleId: string, signal: AbortSignal) {
     const vin = await this.resolveVin(vehicleId);
-    const end = Date.now(), monthStart = periodStart('month', end);
+    const end = Date.now(), monthStart = Date.parse(cloudDay(end).slice(0, 7) + '-01T00:00:00+08:00');
     const read = async (from: number) => {
       signal.throwIfAborted();
       const response = await this.carGet('v3/api/drivingrecord/mileage/energy/detail', {
@@ -822,23 +952,33 @@ export class LiveVehicleClient implements VehicleClient {
     const result = record(record(response.data).rankResult);
     return { rank: energyRankOf(result.rank), efficiency: num(result.hundredKmEC) };
   }
+  private async readEnergyParts(vin: string, start: number, end: number) {
+    const reply = await this.carGet('v3/api/drivingrecord/getLastweekEC', {
+      carvin: vin, begintime: String(Math.floor(start / 1000)), endtime: String(Math.floor(end / 1000)),
+    }, vin, true);
+    return energyParts(record(reply.data));
+  }
+  async getEnergyComposition(vehicleId: string, from: string, through: string) {
+    const vin = await this.resolveVin(vehicleId);
+    const start = Date.parse(from + 'T00:00:00+08:00');
+    const end = Math.min(Date.now(), Date.parse(through + 'T23:59:59+08:00'));
+    const { drive, climate, other } = await this.readEnergyParts(vin, start, end);
+    return drive === null || climate === null || other === null ? null : { drive, climate, other };
+  }
   async getEnergyFacts(vehicleId: string, withFuel: boolean) {
     const vin = await this.resolveVin(vehicleId);
     const today = dayStart(Date.now());
     const monday = today - (new Date(today + 8 * 3_600_000).getUTCDay() + 6) % 7 * 86_400_000;
     const start = monday - 7 * 86_400_000;
-    const splitQuery = this.carGet('v3/api/drivingrecord/getLastweekEC', {
-      carvin: vin, begintime: String(start / 1000), endtime: String(monday / 1000 - 1),
-    }, vin, true);
+    const splitQuery = this.readEnergyParts(vin, start, monday - 1);
     const fuelQuery = withFuel ? this.carGet('v3/api/drivingrecord/getPlugInLastNweeks100kmEC', { carvin: vin }, vin) : Promise.resolve(null);
     const [splitInfo, fuelInfo] = await Promise.allSettled([splitQuery, fuelQuery]);
     const read = (result: PromiseSettledResult<Record<string, unknown> | null>) =>
       result.status === 'fulfilled' && result.value?.data && typeof result.value.data === 'object'
         ? result.value.data as Record<string, unknown> : {};
-    const split = read(splitInfo);
     const energy = read(fuelInfo).hundredKmEC as Record<string, unknown> | undefined;
     return {
-      breakdown: energyParts(split),
+      breakdown: splitInfo.status === 'fulfilled' ? splitInfo.value : energyParts({}),
       fuel: num(energy?.oc100km ?? read(fuelInfo).oc100km),
     };
   }

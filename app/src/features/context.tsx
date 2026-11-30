@@ -1,18 +1,20 @@
-import { noteRecording, type RecordingEvent } from '../data/recordingDiagnostics';
+import { cabinCapabilities, cabinEvidence } from '../data/cabin';
+import { cabinMemoryKey, rememberCabin, rememberedCabin } from '../data/cabinMemory';
+import { recordingScope, recordingJournalScope, noteRecording, type RecordingEvent } from '../data/recordingDiagnostics';
 import { validFrameTime } from '../data/cloud/records';
 import { readRecordingOrCloud, supportsManualTrips, useDemoTripRecording, useIOSTripHistory, useIOSTripRecording } from '../platform/iosTrip';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
-import { demoEnergy, demoLocation, demoRecords, demoTires, demoVehicles, haVehicle } from '../data/demo';
-import { dailyEnergy } from '../data/ha/measurements';
+import { demoCabin, demoEnergy, demoLocation, demoRecords, demoTires, demoVehicles, haVehicle } from '../data/demo';
+import { dailyEnergy, drivingOf, numberOf } from '../data/ha/measurements';
 import { periodTitles, type RecordPeriod } from '../data/recordPeriod';
 import { combineCharges, combineTrips } from '../data/combinedRecords';
 import { useChargeFees } from './records/useChargeFees';
 import { allGrants, defaultRecordSource, defaultTariff, sourceUsesHA, sourceUsesPhone, themeAccents, themeModes, useSetting } from '../data/preferences';
 import type { Favorite, Grant, Source, ThemeAccent, ThemeMode } from '../data/preferences';
-import { CloudSessionExpired } from '../data/cloud/LiveClient';
+import { CloudSessionExpired, mapState } from '../data/cloud/LiveClient';
 import type { LiveVehicles } from '../data/cloud/LiveClient';
 import { applyConfirmedControls, awaitingControlEcho, confirmedStatePatch, controlEchoWindow } from '../data/cloud/remote';
 import type { ConfirmedControl, RemoteCommand } from '../data/cloud/remote';
@@ -24,7 +26,7 @@ import { Capacitor } from '@capacitor/core';
 import { useHA } from '../data/useHA';
 import { useBackgroundVehicleRecorder } from '../data/phone';
 import { deleteDataset, readDataset, updateDataset } from '../data/localDatabase';
-import { clearLegacyPhoneRecording, hasBackgroundRecorder } from '../platform/recorder';
+import { clearLegacyPhoneRecording, hasBackgroundRecorder, recorder } from '../platform/recorder';
 import { failureFacts, failureLabels } from '../data/serviceFailure';
 import { readFailure, rememberFailure } from '../data/readDiagnostics';
 import { clearCloud, cloudClient, loadCloudSession, rememberCloudVehicles } from './account/session';
@@ -40,7 +42,8 @@ import type { VehicleEnergySettings } from '../data/vehicleEnergy';
 export type Mode = 'demo' | 'cloud' | 'ha';
 export type Scenario = 'normal' | 'stale' | 'offline' | 'pending';
 export type ChargeState = CarState['charging'];
-type Demobar = { scenario: Scenario; driving: boolean; charging: ChargeState; powertrain: Powertrain; account: 'normal' | 'expired' | 'empty'; grants: Record<Grant, boolean> };
+type Demobar = { scenario: Scenario; driving: boolean; charging: ChargeState; chargeStopped?: boolean; chargeUnlocked?: boolean;
+  powertrain: Powertrain; account: 'normal' | 'expired' | 'empty'; grants: Record<Grant, boolean> };
 const normalDemo: Demobar = { scenario: 'normal', charging: 'unplugged', driving: false, powertrain: 'bev', account: 'normal', grants: allGrants };
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 const subscribeToSystemTheme = (onChange: () => void) => {
@@ -74,8 +77,17 @@ function useModel(widgetControl: boolean) {
   const [cloudExpired, setCloudExpired] = useState(false);
   const [vehicleId, setVehicleId] = useSetting('activeVehicle', '');
   const [names, setNames] = useSetting<Record<string, string>>('names.v2', {});
-  const [source, setSource] = useSetting<Source>('source', defaultRecordSource);
+  const [storedSource, setSource] = useSetting<Source>('source', defaultRecordSource);
   const [chosePhoneRecording, setChosePhoneRecording] = useSetting('chosePhoneRecording', false);
+  const phoneRecordingAvailable = Capacitor.getPlatform() !== 'openharmony';
+  const source = !phoneRecordingAvailable && sourceUsesPhone(storedSource)
+    ? sourceUsesHA(storedSource) ? 'ha' : defaultRecordSource
+    : storedSource;
+  useEffect(() => {
+    if (source === storedSource) return;
+    setSource(source);
+    setChosePhoneRecording(false);
+  }, [source, storedSource, setSource, setChosePhoneRecording]);
   const [phoneSelection, setPhoneSelection] = useState<{ scope: string } | null>(null);
   const [savedTheme, setTheme] = useSetting<ThemeMode>('theme', 'system');
   const [savedAccent, setThemeAccent] = useSetting<ThemeAccent>('themeAccent', 'blue');
@@ -137,7 +149,7 @@ function useModel(widgetControl: boolean) {
   const vehicle = vehicles.find(v => v.id === vehicleId);
   const currentId = vehicle?.id ?? '';
   const sharedBase = vehicle?.shared === true;
-  const grants = mode === 'demo' ? debug.grants : sharedBase ? vehicle.grants ?? { control: false, location: false, mileage: false } : allGrants;
+  const grants = mode === 'demo' && !sharedBase ? debug.grants : sharedBase ? vehicle.grants ?? { control: false, location: false, mileage: false } : allGrants;
   const expired = mode === 'cloud' ? cloudExpired : mode === 'demo' && debug.account === 'expired';
   const checkInScope = mode === 'demo' ? 'demo' : mode === 'cloud' && cloud ? profileScope : '';
   const autoCheckIn = useAutoCheckIn(checkInScope, cloud?.account.userId ?? '',
@@ -146,6 +158,7 @@ function useModel(widgetControl: boolean) {
   const [controlFeedback, setControlFeedback] = useState<{ key: string; items: ConfirmedControl[] }>();
   const vinScope = (car: Vehicle | undefined) => cloud && car?.vin ? JSON.stringify([cloud.account.userId, car.vin.toUpperCase()]) : '';
   const operationScope = vinScope(vehicle);
+  const controlFeedbackKey = mode === 'cloud' && !expired && operationScope ? JSON.stringify([cloudKey, operationScope]) : '';
   const usesPhone = sourceUsesPhone(source);
   const usesHA = sourceUsesHA(source);
   const readCloudHistory = !widgetControl && !!client && !!cloudKey && grants.mileage && !expired;
@@ -154,19 +167,44 @@ function useModel(widgetControl: boolean) {
   const manualTrip = useIOSTripRecording(booted && !widgetControl, mode === 'cloud' && usesPhone && !expired,
     cloud?.account.userId ?? '', vehicles, vehicle, recordingName);
   const demoRecorder = useDemoTripRecording(mode === 'demo' && !widgetControl && !expired && grants.mileage && supportsManualTrips() ? currentId : '', recordingName, usesPhone);
-  const nativeSampling = manualTrip.state?.ownsSampling === true;
   const vehiclePolling = useMemo(() => new VehiclePolling(), [cloudKey]);
   const ha = useHA({ vehicleId: currentId || haVehicle.id, cloudVin: mode === 'cloud' ? vehicle?.vin : undefined,
-    standalone: mode === 'ha', enabled: !!currentId && usesHA, viewingSettings: route.pathname.startsWith('/ha'), viewingRecords, viewingCharging: route.pathname === '/charging', recordTab, recordPeriod, suspended: widgetControl,
+    standalone: mode === 'ha', enabled: !!currentId && usesHA, viewingSettings: route.pathname.startsWith('/ha'), viewingRecords, viewingTripDetail: route.pathname.startsWith('/trips/'), viewingLocation: route.pathname === '/location' || mode === 'ha' && route.pathname === '/home', viewingCharging: route.pathname === '/charging', recordTab, recordPeriod, suspended: widgetControl,
     location: !expired && !!vehicle && grants.location, mileage: !expired && !!vehicle && grants.mileage });
+  const lastHABackgroundCheck = useRef({ url: '', at: 0 });
+  const background = useBackgroundVehicleRecorder(recordCloud ? cloudKey : '', phoneSelection,
+    source === 'phone' || chosePhoneRecording, recordCloud && vehicle && cloud ? {
+      queue: recordingJournalScope(cloudKey, vehicle.vin), account: cloud.account.userId, device: cloud.deviceId, vehicle: currentId, vin: vehicle.vin, location: grants.location,
+    } : null, booted && !widgetControl, report => {
+    if (!vehicle) return;
+    const next = mapState(currentId, vehicle.vin, report.payload, report.t03);
+    showControlState(next);
+    if (document.hidden && source === 'hybrid' && ha.connected && ha.config?.auto && !ha.expired) {
+      const now = Date.now(), url = ha.config.url;
+      if (lastHABackgroundCheck.current.url !== url || now - lastHABackgroundCheck.current.at >= 120_000) {
+        lastHABackgroundCheck.current = { url, at: now };
+        void ha.refresh().catch(() => {});
+      }
+    }
+  }, reason => {
+    if (reason === 'auth') setCloudExpired(true);
+    if (reason === 'revoked' && cloud) {
+      const listKey = ['cloud', 'vehicles', cloud.deviceId, cloud.account.userId];
+      qc.setQueryData<Vehicle[]>(listKey, previous => (previous ?? cloud.vehicles).filter(item => item.id !== currentId));
+      void qc.invalidateQueries({ queryKey: listKey, exact: true });
+    }
+  });
+  const nativeSampling = manualTrip.state?.ownsSampling === true || background.active;
   async function readCloudState(signal: AbortSignal) {
     const session = cloud!;
     let stateClient = client!;
+    let activeToken = session.car.accessToken;
     const renew = async (force: boolean) => {
-      const next = await loadCloudSession(force);
+      const next = await loadCloudSession(force, undefined, activeToken);
       signal.throwIfAborted();
-      if (!next) throw new CloudSessionExpired();
-      if (next.car.accessToken !== session.car.accessToken) {
+      if (!next || next.account.userId !== session.account.userId || next.deviceId !== session.deviceId) throw new CloudSessionExpired();
+      if (next.car.accessToken !== activeToken) {
+        activeToken = next.car.accessToken;
         setCloud(current => current === session ? next : current);
         stateClient = cloudClient(next);
       }
@@ -194,13 +232,13 @@ function useModel(widgetControl: boolean) {
   }
   function showConfirmedControl(command: RemoteCommand, before: CarState, sentAt: number) {
     const patch = confirmedStatePatch(command);
-    if (!patch || !cloudKey || before.vehicleId !== currentId) return;
+    if (!patch || !controlFeedbackKey || before.vehicleId !== currentId) return;
     if (!qc.getQueryData(['cloud', 'state', cloudKey])) showControlState(before);
     const confirmedAt = Date.now();
     setControlFeedback(previous => {
-      const items = previous?.key === cloudKey ? previous.items.filter(item => awaitingControlEcho(undefined, item, confirmedAt) &&
+      const items = previous?.key === controlFeedbackKey ? previous.items.filter(item => awaitingControlEcho(undefined, item, confirmedAt) &&
         !Object.keys(confirmedStatePatch(item.command) ?? {}).some(field => Object.hasOwn(patch, field))) : [];
-      return { key: cloudKey, items: [...items, { command, sentAt, confirmedAt }] };
+      return { key: controlFeedbackKey, items: [...items, { command, sentAt, confirmedAt }] };
     });
   }
   function refreshChargePlan() {
@@ -209,6 +247,18 @@ function useModel(widgetControl: boolean) {
   const cloudState = useQuery({
     queryKey: ['cloud', 'state', cloudKey], enabled: !!currentId && mode === 'cloud' && !!client && !expired && !nativeSampling,
     queryFn: async ({ signal }) => {
+      if (recordCloud && vehicle && hasBackgroundRecorder()) {
+        const result = await recorder.read({ scope: recordingScope(cloudKey), queue: recordingJournalScope(cloudKey, vehicle.vin), refresh: true }).catch(error => {
+          if (error?.code === 'auth') throw new CloudSessionExpired();
+          if (error?.code === 'rate') throw new CloudRateLimited();
+          throw error;
+        });
+        signal.throwIfAborted();
+        if (result.owned) {
+          if (!result.report) throw new Error('等待原生服务首次车况上报');
+          return mapState(currentId, vehicle.vin, result.report.payload, result.report.t03);
+        }
+      }
       const cached = () => qc.getQueryData<CarState>(['cloud', 'state', cloudKey]);
       const download = async () => {
         const diagnose = recordCloud && hasBackgroundRecorder();
@@ -247,7 +297,8 @@ function useModel(widgetControl: boolean) {
     }, refetchOnWindowFocus: 'always', networkMode: 'always', retry: false,
     refetchInterval: query => {
       if (query.state.error instanceof CloudSessionExpired) return false;
-      return recordCloud || vehiclePolling.limited() ? vehiclePolling.delay() : 30_000;
+      const liveMap = route.pathname === '/home' || route.pathname === '/location' || recordTab === 'trips';
+      return recordCloud || vehiclePolling.limited() || liveMap && query.state.data?.isDriving ? vehiclePolling.delay() : 30_000;
     },
   });
   const lastNativeScope = useRef('');
@@ -278,7 +329,7 @@ function useModel(widgetControl: boolean) {
     dc: { ...baseTariff.dc, efficiency: energySettings.dcEfficiency },
   } : baseTariff, [mode, baseTariff, energySettings]);
   const cloudRecords = useCloudRecords(readCloudHistory ? cloudKey : '', currentId, client, recordCloud, grants.location, cloudState.data, energySettings,
-    cloudState.dataUpdatedAt, supportsManualTrips(), nativeSampling, vehiclePolling.delay());
+    cloudState.dataUpdatedAt, supportsManualTrips(), nativeSampling, vehiclePolling.delay(), vehicle?.vin);
   const historyIssue = useIOSTripHistory(readCloudHistory && booted && manualTrip.binding ? JSON.stringify(manualTrip.binding) : '',
     manualTrip.state?.lastSample, manualTrip.state?.phase, cloudRecords.importFrames);
   const stateExpired = cloudState.error instanceof CloudSessionExpired;
@@ -287,15 +338,15 @@ function useModel(widgetControl: boolean) {
   useEffect(() => {
     if (mode !== 'cloud' || !sessionError) return;
     let live = true;
-    void loadCloudSession(true).then(session => {
+    void loadCloudSession(true, undefined, cloud?.car.accessToken).then(session => {
       if (!live) return;
       if (session) { setCloud(session); setCloudExpired(false); void qc.invalidateQueries({ queryKey: ['cloud'] }); }
       else setCloudExpired(true);
     }).catch(error => { if (live && error instanceof CloudSessionExpired) setCloudExpired(true); });
     return () => { live = false; };
   }, [mode, sessionError]);
-  const lastHABackgroundCheck = useRef({ url: '', at: 0 });
   function selectRecordSource(next: Source) {
+    if (!phoneRecordingAvailable && sourceUsesPhone(next)) return;
     if (recordCloud && !sourceUsesPhone(next)) {
       const at = Math.max(Date.now(), (cloudRecords.frames.at(-1)?.at ?? 0) + 1);
       void cloudRecords.importFrames([{ at, tripBoundary: 'ended', chargeBoundary: true, changed: [], data: {} }])
@@ -317,31 +368,29 @@ function useModel(widgetControl: boolean) {
     handledIOSSelection.current = phoneSelection;
     if (!manualTrip.active) void manualTrip.toggle();
   }, [phoneSelection, recordCloud, cloudKey, stateExpired, manualTrip]);
-  const background = useBackgroundVehicleRecorder(recordCloud && !stateExpired ? cloudKey : '', phoneSelection,
-    source === 'phone' || chosePhoneRecording, vehiclePolling.delay(), async () => {
-    if (source === 'hybrid' && ha.connected && ha.config?.auto && !ha.expired) {
-      const now = Date.now(), url = ha.config.url;
-      if (lastHABackgroundCheck.current.url !== url || now - lastHABackgroundCheck.current.at >= 120_000) {
-        lastHABackgroundCheck.current = { url, at: now };
-        void ha.refresh().catch(() => {});
-      }
-    }
-    return (await cloudState.refetch({ cancelRefetch: false })).isSuccess;
-  });
   const simulated = mode === 'demo';
   useEffect(() => {
     if (!controlFeedback) return;
     const prune = () => setControlFeedback(current => {
       if (!current || current !== controlFeedback) return current;
-      if (current.key !== cloudKey) return undefined;
+      if (current.key !== controlFeedbackKey) return undefined;
       const items = current.items.filter(item => awaitingControlEcho(cloudState.data, item, Date.now()));
       return items.length === current.items.length ? current : items.length ? { ...current, items } : undefined;
     });
     prune();
-    const timeout = setTimeout(prune, Math.max(0, controlFeedback.items[0].confirmedAt + controlEchoWindow - Date.now()));
+    const expiring = controlFeedback.items.find(item => item.command.kind !== 'lock');
+    if (!expiring) return;
+    const timeout = setTimeout(prune, Math.max(0, expiring.confirmedAt + controlEchoWindow - Date.now()));
     return () => clearTimeout(timeout);
-  }, [cloudKey, cloudState.data, controlFeedback]);
-  const liveState = controlFeedback?.key === cloudKey ? applyConfirmedControls(cloudState.data, controlFeedback.items, Date.now()) : cloudState.data;
+  }, [controlFeedbackKey, cloudState.data, controlFeedback]);
+  const liveState = controlFeedback?.key === controlFeedbackKey ? applyConfirmedControls(cloudState.data, controlFeedback.items, Date.now()) : cloudState.data;
+  const cabinReport = useMemo(() => simulated ? { ...demoCabin(currentId), mirrorHeat: currentId === 'demo-b10' ? null : false } :
+    liveState?.vehicleId === currentId ? liveState : undefined, [currentId, simulated, liveState]);
+  const memoryKey = mode === 'cloud' && vehicle && cloud ? cabinMemoryKey(cloud.account.userId, vehicle.vin) : '';
+  const cabinVehicle = useMemo(() => vehicle && { ...vehicle,
+    cabinEvidence: memoryKey ? rememberedCabin(memoryKey, cabinReport) : cabinEvidence(cabinReport) }, [vehicle, memoryKey, cabinReport]);
+  useEffect(() => { if (memoryKey && cabinReport) rememberCabin(memoryKey, cabinReport); }, [memoryKey, cabinReport]);
+  const cabin = useMemo(() => cabinCapabilities(cabinVehicle), [cabinVehicle]);
   const canSee = (grant: Grant) => !expired && !!vehicle && grants[grant];
   const vehicleReport = liveState?.reportedAt ?? liveState?.updatedAt;
   const statusTime = liveState?.updatedAt;
@@ -372,23 +421,31 @@ function useModel(widgetControl: boolean) {
     inside: simulated ? 24 : liveState?.insideTempC ?? null,
     batteryTemperature: simulated ? { celsius: 23, at: undefined, source: 'demo' as const, heating: false } : batteryTemperature,
     charging: simulated ? debug.charging : liveState?.charging ?? 'unknown',
+    chargeStatusCode: simulated ? debug.charging === 'charging' ? 1 : debug.charging === 'done' ? 2 : debug.chargeStopped ? 6 : null : liveState?.chargeStatusCode,
+    chargeType: simulated ? 'ac' as const : liveState?.chargeType,
+    chargeConnectorLocked: simulated ? !debug.chargeUnlocked && debug.charging !== 'unplugged' : liveState?.chargeConnectorLocked,
     power: simulated && debug.charging === 'charging' ? 6.3 : liveState?.chargingPowerKw ?? null,
     healthCharging: liveState?.healthCharging ?? null,
     climateOn: simulated ? false : liveState?.climateOn ?? null,
     climateTemp: liveState?.climateTempC ?? null,
     climateFan: liveState?.climateFan ?? null,
+    climateMode: liveState?.climateMode ?? null,
     seatHeat: liveState?.seatHeat ?? null,
     seatVent: liveState?.seatVent ?? null,
     steeringHeat: liveState?.steeringHeat ?? null,
     mirrorHeat: liveState?.mirrorHeat ?? null,
-    driving: simulated ? debug.driving : liveState?.isDriving ?? null,
+    driving: simulated ? debug.driving : mode === 'ha' && ha.currentReading ? drivingOf(ha.currentReading) : liveState?.isDriving ?? null,
+    speedKmh: simulated ? debug.driving ? 48 : 0 : mode === 'ha' ? numberOf(ha.currentReading?.speed) : liveState?.speedKmh ?? null,
     tires: simulated ? demoTires : liveState?.tirePressureKpa ?? [],
     odometer: simulated ? 12345 : liveState?.odometer ?? null,
     at: simulated ? undefined : statusTime,
     reportedAt: vehicleReport,
-    location: simulated ? demoLocation : liveState?.latitude != null && liveState.longitude != null ?
+    location: simulated ? demoLocation : mode === 'ha' ? ha.currentReading?.position ?? null : liveState?.latitude != null && liveState.longitude != null ?
       { lat: liveState.latitude, lon: liveState.longitude, at: liveState.reportedAt ?? liveState.updatedAt, coordinate: 'gcj02' as const } : null,
   };
+  const canResolveVehicleAddress = current.driving === false && (current.speedKmh ?? 0) <= 0 &&
+    !(usesPhone && (cloudRecords.activeTrip || cloudRecords.restoringFrames)) &&
+    !(usesHA && ha.connected && (ha.activeTrip || ha.restoringTrips || ha.currentReading && drivingOf(ha.currentReading) === true));
   const scenario = simulated ? debug.scenario : cloudState.isError ? 'offline' as const : stale ? 'stale' as const : 'normal' as const;
   const combinedTrips = useMemo(() => combineTrips(cloudRecords.trips, ha.records.trips), [cloudRecords.trips, ha.records.trips]);
   const combinedCharges = useMemo(() => combineCharges(cloudRecords.charges, ha.records.charges), [cloudRecords.charges, ha.records.charges]);
@@ -441,6 +498,7 @@ function useModel(widgetControl: boolean) {
 
   async function logout() {
     if (mode === 'cloud') {
+      if (hasBackgroundRecorder()) await recorder.stop({ reason: 'scope-change' });
       await clearCloud();
       if (cloud) {
         const vins = new Set([...vehicles, ...cloud.vehicles].map(item => item.vin.toUpperCase()).filter(Boolean));
@@ -485,6 +543,7 @@ function useModel(widgetControl: boolean) {
     if (mode === 'cloud' && hasBackgroundRecorder()) noteRecording(cloudKey, ['disableForCleanup']);
     setSource('off');
     await qc.cancelQueries({ queryKey: ['cloud'], predicate: q => ['charges', 'cached-charges', 'energy'].includes(String(q.queryKey[1])) });
+    if (hasBackgroundRecorder()) await recorder.stop({ reason: 'scope-change' });
     await manualTrip.clear();
     await Promise.all([ha.clearHistory(), cloudRecords.clear(),
       ...(currentId ? [clearLegacyPhoneRecording(currentId), deleteDataset('phone:' + currentId)] : [])]);
@@ -494,7 +553,7 @@ function useModel(widgetControl: boolean) {
   }
 
   return {
-    mode, booted, vehicle, vehicles, vehicleId, setVehicleId, name, source, selectRecordSource, usesPhone, usesHA, theme, setTheme, themeAccent, setThemeAccent,
+    mode, booted, vehicle: cabinVehicle, cabin, cabinReport, vehicles, vehicleId, setVehicleId, name, source, selectRecordSource, usesPhone, usesHA, phoneRecordingAvailable, theme, setTheme, themeAccent, setThemeAccent,
     profileScope, autoCheckIn, readVehicleReport, localVehicleName, accountMaskedPhone: cloud?.account.maskedPhone,
     colorScheme, systemColorScheme: preferredTheme, tariff, baseTariff, setTariff,
     batteryPacks, energySettings, powertrainInfo, rangeSource: range.source, rangeReadings: ranges,
@@ -511,7 +570,7 @@ function useModel(widgetControl: boolean) {
         setVehicleEnergySettings(values => ({ ...values, [energyScope]: settings }));
       }
     },
-    demo: mode === 'demo', simulated, debug, setDebug, expired, canSee, grants, scenario, current, records, tripsLoading, chargesLoading, tripScope, canDeleteTrip, deleteTrip, ha, background, client, cloudKey, cloudRecords, manualTrip: demoRecorder.available ? demoRecorder : { ...manualTrip, issue: manualTrip.issue || historyIssue }, operationScope,
+    demo: mode === 'demo', simulated, debug, setDebug, expired, canSee, grants, scenario, current, canResolveVehicleAddress, records, tripsLoading, chargesLoading, tripScope, canDeleteTrip, deleteTrip, ha, background, client, cloudKey, cloudRecords, manualTrip: demoRecorder.available ? demoRecorder : { ...manualTrip, issue: manualTrip.issue || historyIssue }, operationScope,
     chargeFees,
     findTrip: (id?: string) => records.trips.find(row => row.id === id || !!id && (row.formerIds?.includes(id) || combinedTrips?.aliases.get(row.id)?.includes(id))),
     findCharge: (id?: string) => records.charges.find(row => row.id === id || !!id &&

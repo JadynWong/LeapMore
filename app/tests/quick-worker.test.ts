@@ -8,7 +8,7 @@ import { buildQuickWorker } from '../scripts/quick-worker.mjs';
 let js = '';
 before(async () => { js = (await buildQuickWorker(false))[0].output[0].code; });
 
-async function press(action: string, options: {mode?:string; confirm?:boolean; saved?:boolean; entered?:string; gear?:number; denied?:boolean; rebind?:boolean; vinChanged?:boolean; uncertain?:boolean; loggedOut?:boolean; expired?:boolean; on?:boolean} = {}) {
+async function press(action: string, options: {mode?:string; confirm?:boolean; saved?:boolean; entered?:string; gear?:number; abilities?:string; carType?:string; denied?:boolean; rebind?:boolean; vinChanged?:boolean; uncertain?:boolean; loggedOut?:boolean; expired?:boolean; on?:boolean} = {}) {
   const vin = 'FIXTURE00012345678';
   const first = action === 'prepare';
   const id = JSON.stringify(['cloud:test', 'car-a', vin, ...(first ? ['winter'] : [])]);
@@ -35,23 +35,29 @@ async function press(action: string, options: {mode?:string; confirm?:boolean; s
       return true;
     },
     http: (raw:string) => {
-      const req=JSON.parse(raw), path=new URL(req.url).pathname;
+      const req=JSON.parse(raw), url=new URL(req.url), path=url.pathname;
       let data:unknown;
       if(path.endsWith('/getnewtoken')) data={token:'renewed-account',refreshToken:'next-refresh',tokenExpired:7200};
       else if(path.endsWith('/account/v1/login')) data={accessToken:'test.'+'a'.repeat(64)+'.'+Buffer.alloc(32,1).toString('base64url'),
         signParam:{r2:'AQEB',r3:'AgIC'},tokenExpireTime:7200};
       else if (path.endsWith('/vehicle/list')) {
         listReads++;
-        data={bindcars:[{carId:'car-a',vin:options.vinChanged && listReads>1 ? 'DIFFERENT' : vin,seriesName:'C10',
+        data={bindcars:[{carId:'car-a',vin:options.vinChanged && listReads>1 ? 'DIFFERENT' : vin,seriesName:options.carType ?? 'C10', carType:options.carType, abilities:options.abilities ?? '6,12,60',
           ...(options.denied && {rightList:'130'})}]};
       } else if (path.endsWith('/signal/info/query')) data={vin,signalMap:{sts:Date.now(),1010: options.gear ?? 0,1938:options.on == null ? undefined : +options.on}};
-      else if (path.endsWith('/getCarRoute')) data={vin,appCenter:'https://appgateway.leapmotor.com'};
+      else if (path.endsWith('/getCarRoute')) data={vin,appCenter:'https://appgateway.leapmotor.com',appRegion:'https://appgateway.leapmotor.com'};
       else if (path.endsWith('/verifyoperatepwdnew')) { verified=true; data=true; }
       else if (path.endsWith('/appremotectl')) {
         writes.push(new URLSearchParams(req.body));
         if (options.uncertain) throw new Error('timeout');
-        data='ack';
-      } else if (path.endsWith('/appremotectl/query')) data={status:'success'};
+        data=action === 'lock-only' ? {eventId:'ack'} : 'ack';
+      } else if (path.endsWith('/appremotectl/query')) {
+        if (action === 'lock-only') {
+          assert.equal(path, '/app/app-control-service/v3/api/appremotectl/query');
+          assert.equal(url.searchParams.get('msgID'), 'ack');
+          data={state:1};
+        } else data={status:'success'};
+      }
       else throw new Error('unexpected endpoint');
       return JSON.stringify({status:200,body:JSON.stringify({code:0,data})});
     },
@@ -82,8 +88,20 @@ test('system buttons send the bound command and wait for the vehicle receipt',as
     if(action==='lock-only') assert.equal(state.value,'lock');
     if(action === 'window-close' || action === 'window-vent') assert.equal(state.value, action === 'window-close' ? '0' : '2');
     if(action === 'climate-def') assert.equal(state.wshld, '2');
-    if(action==='climate-on'||action==='climate-off') assert.equal(state.operate,action==='climate-on'?'manual':'off');
+    if(action==='climate-on'||action==='climate-off') assert.equal(state.operate,action==='climate-on'?'auto':'off');
     if(action==='prepare') assert.match(JSON.stringify(state),/26/);
+  }
+});
+
+test('window shortcuts validate car capability and use the model-specific remote levels', async () => {
+  assert.equal((await press('window-vent', { abilities: '6,89' })).writes.length, 0);
+  assert.equal((await press('window-close', { denied: true })).writes.length, 0);
+  for (const [carType, abilities, close, vent] of [['T03','36','0','20'], ['S01','','10','8']]) {
+    for (const [slot, value] of [['window-close', close], ['window-vent', vent]]) {
+      const { writes, message } = await press(slot, { carType, abilities });
+      assert.equal(message, '车辆已确认');
+      assert.equal(JSON.parse(writes[0].get('state')!).value, value);
+    }
   }
 });
 
@@ -99,6 +117,8 @@ test('direct controls stop at revoked permission, changed bind, driving, or miss
   assert.equal((await press('find',{mode:'verify',confirm:true,entered:'12345'})).writes.length, 1);
   assert.equal((await press('find',{mode:'verify',confirm:true})).writes.length, 0);
   assert.equal((await press('climate-on',{on:true})).message,'空调已开启');
+  assert.equal((await press('climate-heat',{abilities:'21,30'})).writes.length,0);
+  assert.equal((await press('climate-def',{abilities:'6,30'})).writes.length,0);
   assert.equal((await press('find',{expired:true})).message,'车辆已确认');
   const uncertain=await press('find',{uncertain:true});
   assert.equal(uncertain.writes.length,1);

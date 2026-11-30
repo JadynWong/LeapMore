@@ -75,6 +75,7 @@ export function Sheet({ title, sub, children, close, showClose, className = '', 
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
   useLayoutEffect(() => {
     const node = dialog.current!;
     dialogPolyfill.registerDialog(node);
@@ -83,7 +84,14 @@ export function Sheet({ title, sub, children, close, showClose, className = '', 
     return () => { releaseBack?.(); if (node.open) node.close(); };
   }, []);
   const sheet = <dialog className={'app-dialog scrim' + (className.includes('cmd-sheet') ? ' cmd-scrim' : '')}
-    ref={dialog} aria-labelledby={id} onCancel={e => { e.preventDefault(); e.stopPropagation(); close?.(); }} onClick={e => { if (dismissOnBackdrop && e.target === e.currentTarget) close?.(); }}>
+    ref={dialog} aria-labelledby={id} onCancel={e => { e.preventDefault(); e.stopPropagation(); close?.(); }}
+    onPointerDown={e => { pressedBackdrop.current = e.target === e.currentTarget; }}
+    onPointerCancel={() => { pressedBackdrop.current = false; }}
+    onClick={e => {
+      // Android may retarget the release click of a long press to a newly opened dialog.
+      if (dismissOnBackdrop && e.target === e.currentTarget && (pressedBackdrop.current || e.detail === 0)) close?.();
+      pressedBackdrop.current = false;
+    }}>
     <section className={'sheet ' + className} data-step={state}>
       {decorated && <div className="grabber" />}
       {showClose && close ? <header className="sheet-heading"><div>

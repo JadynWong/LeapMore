@@ -7,6 +7,11 @@ const b=await browser('about:blank');
 const states=[];
 const find=(text,selector='button,a')=>`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)})`;
 const click=async(text,selector)=>{await b.run(`(() => {const e=${find(text,selector)}; if (!e) throw Error('missing '+${JSON.stringify(text)});e.click()})()`);await wait(160);};
+async function waitForCommandClose() {
+ const open = () => b.run('!!document.querySelector("dialog[open] .cmd-sheet, dialog[open] .confirm-sheet")');
+ for (let attempt = 0; attempt < 80 && await open(); attempt++) await wait(100);
+ assert.equal(await open(), false, '控车确认窗口应自动关闭');
+}
 async function commandStatus(label) {
  const expression = `window.seenCommandStatus.some(step => step.includes(${JSON.stringify(label)}))`;
  const deadline = Date.now() + 6000;
@@ -80,10 +85,11 @@ try{
  assert.equal(await b.run('document.querySelector(".appbar .title").textContent'),'车辆位置');
  const navigationWidths = await b.run('Array.from(document.querySelectorAll(".loc-actions .btn"), el => el.getBoundingClientRect().width)');
  assert.equal(navigationWidths[0],navigationWidths[1]);
- assert.equal(await b.run('document.querySelector(".amap-style").textContent.trim()'),'跟随');
+ await b.click('.location-map [aria-label="地图设置"]');
+ assert.equal(await b.run('document.querySelector(".location-map .amap-style").textContent.trim()'),'底图跟随');
  for (const label of ['日间', '卫星', '深色', '跟随']) {
    await b.click('[aria-label="切换底图"]'); await wait(80);
-   assert.equal(await b.run('document.querySelector(".amap-style").textContent.trim()'),label);
+   assert.equal(await b.run('document.querySelector(".location-map .amap-style").textContent.trim()'),'底图' + label);
  }
  const mapIsDark = () => b.run('document.querySelector(".location-map .amap-view").classList.contains("is-dark")');
  const waitMapTheme = async dark => {
@@ -106,11 +112,11 @@ try{
  await b.click('[aria-label="充电重复日期"] [aria-label="周一"]');
  assert.equal(await b.run('!!document.querySelector("dialog[open]")'),false);
  await click('保存预约'); assert.match(await b.run('document.querySelector("dialog[open]").innerText'),/22:00–06:00/);
- await click('确认发送'); await wait(3100);
+ await click('确认发送'); await waitForCommandClose();
  await page('/home'); assert.ok(await b.run('!!document.querySelector(".entry[data-scheduled]")'));
  await page('/charging');
  assert.equal(await b.run('document.querySelector(\'[aria-label="充电重复日期"] [aria-label="周一"]\').getAttribute("aria-pressed")'),'false');
- await b.click('[aria-label="预约充电"]'); await click('保存预约'); await click('确认发送'); await wait(3100);
+ await b.click('[aria-label="预约充电"]'); await click('保存预约'); await click('确认发送'); await waitForCommandClose();
  await b.click('[aria-label="电池预热预约"]'); await wait(120);
  assert.match(await b.run('document.querySelector(".schedule-readonly").innerText'),/结束时间[\s\S]*车辆自动结束/);
  await b.click('[aria-label="周一"]'); await b.click('[aria-label="周三"]');
@@ -123,7 +129,7 @@ try{
  assert.equal(await b.run('document.querySelector(\'[aria-label="电池预热预约"]\').getAttribute("aria-checked")'),'true');
  assert.deepEqual(await b.run('[...document.querySelectorAll(".preheat-week [aria-pressed=true]")].map(el=>el.getAttribute("aria-label"))'),['周一','周三']);
  await b.click('[aria-label="电池预热预约"]'); await click('保存预热预约'); assert.match(await b.run('document.querySelector("dialog[open]").innerText'),/关闭电池预热预约/);
- await click('确认发送'); await wait(3100);
+ await click('确认发送'); await waitForCommandClose();
  assert.equal(await b.run('document.querySelector(\'[aria-label="电池预热预约"]\').getAttribute("aria-checked")'),'false');
  await page('/home');
  assert.equal(await b.run('!!document.querySelector(".entry[data-scheduled]")'),false);
@@ -152,10 +158,13 @@ try{
  })()`)) < 2);
  await b.click('[aria-label="座椅与加热"]');
  assert.equal(await b.run('!!document.querySelector(".preset-bubble")'),false);
- assert.ok(await b.run(`Array.from(document.querySelectorAll('.seat-option .seg')).every(el => {
-   const label=el.previousElementSibling, r=label.getBoundingClientRect();
-   return r.height <= parseFloat(getComputedStyle(label).lineHeight) + 1 && r.right + 4 <= el.getBoundingClientRect().left;
- })`));
+ assert.ok(await b.run(`(() => {
+   const map = document.querySelector('dialog[open] .cabin-map');
+   if (!map || !map.querySelector('[aria-label="主驾座椅加热"]')) return false;
+   const box = map.getBoundingClientRect(), targets = [...map.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+   return targets.every((r, i) => r.width >= 44 && r.height >= 44 && r.left >= box.left && r.right <= box.right &&
+     targets.slice(i + 1).every(t => r.right <= t.left || r.left >= t.right || r.bottom <= t.top || r.top >= t.bottom));
+ })()`));
  await b.click('dialog[open] [aria-label="关闭"]');
  await page('/widgets'); assert.ok(await b.run(`${find('寻车')}.getAttribute('aria-label') === '鸣笛寻车'`));
  assert.equal(await b.run("document.querySelectorAll('.widget-medium .widget-stat').length"), 2);
@@ -238,6 +247,20 @@ try{
  assert.equal(await b.run('document.querySelector("#energy-day-reading").textContent'),reading);
  await click('月'); await click('耗电'); await click('折线');
  assert.match(await b.run('document.querySelector("#energy-day-reading").textContent'),/kWh/); await shot('energy-320');
+ await page('/home');
+ const navCenters = await b.run(`Array.from(document.querySelectorAll('.tabbar button'), el => {
+   const r = el.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+ })`);
+ const navTouch = (type, point) => b.send('Input.dispatchTouchEvent', {type, touchPoints: point ? [point] : []});
+ await navTouch('touchStart', navCenters[0]); await navTouch('touchMove', navCenters[2]);
+ assert.equal(await b.run("document.querySelector('.tabbar [data-highlighted=true]').ariaLabel"), '统计');
+ assert.equal(await b.run("document.querySelector('.tabbar [aria-current=page]').ariaLabel"), '车辆');
+ await navTouch('touchCancel'); await wait(240);
+ assert.equal(await b.run("document.querySelector('.tabbar [data-highlighted=true]').ariaLabel"), '车辆');
+ await navTouch('touchStart', navCenters[0]); await navTouch('touchMove', navCenters[3]); await navTouch('touchEnd'); await wait(240);
+ assert.match(await b.run('location.hash'), /^#\/mine/);
+ assert.deepEqual(await b.run(`[...document.querySelectorAll('.tabbar .tab svg')].map(s=>getComputedStyle(s).filter)`),
+   ['none', 'none', 'none', 'none']);
  await page('/home');
  await slide('[aria-label="主导航"]');
  assert.match(await b.run('location.hash'), /^#\/records/);

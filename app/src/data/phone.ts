@@ -1,117 +1,108 @@
-import { noteRecording, recordingScope } from './recordingDiagnostics';
+import { recordingScope } from './recordingDiagnostics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { focusManager } from '@tanstack/react-query';
-import { hasBackgroundRecorder, recorder } from '../platform/recorder';
+import { hasBackgroundRecorder, recorder, type NativeReport, type RecorderBinding } from '../platform/recorder';
 
 export function useBackgroundVehicleRecorder(scope: string, selection: { scope: string } | null, chosePhoneRecording: boolean,
-  delay: number, poll: () => Promise<boolean>) {
+  binding: RecorderBinding | null, ready: boolean, onSample: (report: NativeReport) => void, onStop: (reason: string) => void) {
   const [activeScope, setActiveScope] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [lastPoll, setLastPoll] = useState<{ scope: string; at: number }>();
   const supported = hasBackgroundRecorder();
-  const requested = useRef('');
-  const current = useRef({ scope, poll, delay });
-  const handledSelection = useRef<typeof selection>(null);
-  const revision = useRef(0);
-  useLayoutEffect(() => { current.current = { scope, poll, delay }; }, [scope, poll, delay]);
+  const current = useRef({ scope, binding, onSample, onStop });
+  useLayoutEffect(() => { current.current = { scope, binding, onSample, onStop }; });
+  const handled = useRef<typeof selection>(null);
+  const rev = useRef(0);
+  const actions = useRef(Promise.resolve());
+  const [foreground, setForeground] = useState(0);
+  const previous = useRef('');
+  const identity = binding ? JSON.stringify(binding) : '';
 
   useEffect(() => {
     if (!supported) return;
-    const polling = recorder.addListener('poll', tick => {
-      const session = requested.current;
-      if (!session || session !== current.current.scope || (tick?.scope && tick.scope !== recordingScope(session))) return;
-      const background = !focusManager.isFocused() || document.hidden;
-      noteRecording(session, [background ? 'backgroundPoll' : 'foregroundSkip']);
-      if (background) {
-        void current.current.poll().then(ok => {
-          if (ok && requested.current === session) setLastPoll({ scope: session, at: Date.now() });
-        }).catch(() => {});
-      }
+    const sub = focusManager.subscribe(active => { if (active) setForeground(n => n + 1); });
+    const sample = recorder.addListener('sample', event => {
+      const { scope, binding, onSample } = current.current;
+      if (!scope || event.scope !== recordingScope(scope) || event.report.queue !== binding?.queue) return;
+      setLastPoll({ scope, at: event.report.received });
+      onSample(event.report);
     });
-    const status = recorder.addListener('status', result => {
-      const session = current.current.scope;
-      if (!session || (result.scope && result.scope !== recordingScope(session))) return;
-      if (result.running) {
-        if (requested.current !== session) return;
-        setActiveScope(session);
-        setNotice('后台车况轮询已启动。');
-      } else {
-        requested.current = '';
-        setActiveScope('');
-        setNotice(result.reason === 'timeout' ? '已达到系统后台运行时限。可重新开启后台记录。' :
-          result.reason === 'failed' ? '系统未能开启后台车况轮询。' : '后台车况轮询已停止。');
-      }
-      setBusy(false);
+    const status = recorder.addListener('status', event => {
+      const { scope } = current.current;
+      if (!scope || event.scope !== recordingScope(scope)) return;
+      if (!event.running) current.current.onStop(event.reason);
+      setActiveScope(event.running ? scope : '');
+      setNotice(event.running ? '' : event.reason === 'timeout' ? '已达到系统后台运行时限，返回前台后继续。' :
+        event.reason === 'auth' ? '登录已失效，请重新登录后继续记录。' :
+        event.reason === 'revoked' ? '当前车辆已失去行程授权。' : '后台车况轮询已停止。');
     });
-    return () => {
-      void polling.then(listener => listener.remove()).catch(() => {});
-      void status.then(listener => listener.remove()).catch(() => {});
-    };
+    return () => { sub(); for (const listener of [sample,status]) void listener.then(l => l.remove()).catch(() => {}); };
   }, [supported]);
 
-  const active = !!scope && activeScope === scope;
-  useEffect(() => {
-    if (active) void recorder.setDelay({ delay }).catch(() => {});
-  }, [active, delay]);
-
+  const enqueue = useCallback((action: () => Promise<void>) => {
+    const next = actions.current.then(action);
+    actions.current = next.catch(() => {});
+    return next;
+  }, []);
   const setActive = useCallback(async (value: boolean) => {
-    const { scope, delay } = current.current;
-    if (!supported || !scope || (value && requested.current === scope)) return;
-    const request = ++revision.current;
+    const { scope, binding } = current.current;
+    if (!supported || !scope || !binding) return;
+    const version = ++rev.current;
     setBusy(true);
-    setNotice('');
     try {
-      if (value) {
-        setLastPoll(undefined);
-        requested.current = scope;
-        await recorder.start({ delay, scope: recordingScope(scope) });
-      } else {
-        requested.current = '';
-        await recorder.stop();
-        if (revision.current === request) setActiveScope('');
-      }
-    } catch {
-      if (revision.current === request) {
-        requested.current = '';
-        setActiveScope('');
-        setNotice('无法切换后台车况轮询，请让应用在前台后重试。');
-      }
-    } finally { if (revision.current === request) setBusy(false); }
-  }, [supported]);
+      await enqueue(async () => {
+        if (version !== rev.current) return;
+        if (value) {
+          await recorder.start({ scope: recordingScope(scope), binding });
+          void recorder.requestRecordingNotifications().catch(() => {});
+        } else await recorder.stop();
+      });
+      if (version === rev.current && !value) setActiveScope('');
+    } catch { if (version === rev.current) setNotice('无法切换后台记录，请回到前台重试。'); }
+    finally { if (version === rev.current) setBusy(false); }
+  }, [enqueue, supported]);
 
   useEffect(() => {
-    if (!supported) return;
-    const request = ++revision.current;
-    let live = true;
-    const previous = requested.current;
-    const switching = !!previous && previous !== scope;
-    if (switching) {
-      requested.current = '';
-      setActiveScope('');
-    }
+    if (!supported || !ready) return;
+    const version = ++rev.current;
     setBusy(false);
-    setNotice('');
-    async function applySource() {
-      if (switching) await recorder.stop({ reason: 'scope-change' }).catch(() => {});
-      if (!scope || !live || request !== revision.current || current.current.scope !== scope) return;
-      const state = await recorder.getDiagnostics({ scope: recordingScope(scope) }).catch(() => undefined);
-      if (!live || request !== revision.current || current.current.scope !== scope) return;
-      const selected = selection?.scope === scope && selection !== handledSelection.current;
-      handledSelection.current = selection;
-      if (state?.running) {
-        requested.current = scope;
-        setActiveScope(scope);
-        return;
+    const old = previous.current;
+    const selected = selection?.scope === scope && selection !== handled.current;
+    void enqueue(async () => {
+      if (version !== rev.current) return;
+      if (!scope || old && old !== identity) {
+        await recorder.stop({ reason: 'scope-change' });
+        setActiveScope('');
       }
-      // An explicit source selection resumes recording after a manual or notification stop.
-      const last = state?.sessions?.at(-1);
-      // Older releases persisted "hybrid" even when the source picker had never been used.
-      if (selected || ((chosePhoneRecording || last) && last?.reason !== 'user' && last?.reason !== 'notification')) await setActive(true);
-    }
-    void applySource();
-    return () => { live = false; };
-  }, [scope, selection, chosePhoneRecording, supported, setActive]);
+      previous.current = identity;
+      if (!scope || !identity || version !== rev.current) return;
+      const binding = JSON.parse(identity) as RecorderBinding;
+      await recorder.reconcile({ scope: recordingScope(scope), binding });
+      if (version !== rev.current) return;
+      const state = await recorder.getDiagnostics({ scope: recordingScope(scope) });
+      if (version !== rev.current) return;
+      const last = state.sessions.at(-1);
+      if (state.lastSuccess) setLastPoll({ scope, at: state.lastSuccess });
+      setActiveScope(state.running ? scope : '');
+      handled.current = selection;
+      const userExit = !last?.stoppedAt && last?.processExitReason === 10;
+      // Older versions persisted a pause on an ordinary swipe from Recents.
+      const paused = (!!state.paused && state.paused !== 'task-removed') ||
+        ['user','notification','revoked','auth','binding'].includes(last?.reason ?? '') || userExit;
+      if (state.running) {
+        const { report } = await recorder.read({ scope: recordingScope(scope), queue: binding.queue, refresh: false });
+        if (report && version === rev.current) current.current.onSample(report);
+      } else if (selected || (chosePhoneRecording || last) && !paused) {
+        await recorder.start({ scope: recordingScope(scope), binding });
+      } else if (userExit) {
+        setNotice('系统记录到用户操作导致应用退出，可手动继续记录。');
+      }
+      if (selected && version === rev.current) void recorder.requestRecordingNotifications().catch(() => {});
+    }).catch(() => { if (version === rev.current) setNotice('暂时无法恢复后台记录，请回到前台重试。'); });
+    return () => { rev.current++; };
+  }, [ready, scope, identity, selection, chosePhoneRecording, foreground, enqueue, supported]);
 
-  return { active, busy, notice, supported, setActive, lastPollAt: lastPoll?.scope === scope ? lastPoll.at : undefined };
+  return { active: !!scope && activeScope === scope, busy, notice, supported, setActive,
+    lastPollAt: lastPoll?.scope === scope ? lastPoll?.at : undefined };
 }

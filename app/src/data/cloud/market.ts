@@ -1,4 +1,5 @@
 import { request } from '../../platform/network';
+import { modelYear } from '../vehiclePicture';
 
 export type MarketEnergy = '纯电' | '增程';
 export interface MarketColor { color: string; url: string }
@@ -65,15 +66,16 @@ export async function fetchMarketModels(signal?: AbortSignal) {
 
 function variant(row: Record<string, unknown>, model: string, provider: MarketVariant['provider'], energyHint = ''): MarketVariant | null {
   const id = string(row.carModel ?? row.skuVersion ?? row.skuCode ?? row.vehicleCode ?? row.carType);
-  const year = string(row.vehicleYear ?? row.carYear ?? row.year)
-    || /(?:^|\/)(20\d{2})[_-]/.exec(string(row.carTypeImgsDemo ?? row.carTypeImgs))?.[1]
-    || /(?:^|\D)(20\d{2})(?:\D|$)/.exec(id)?.[1] || '';
+  const images = [row.carTypeImgsDemo, row.carTypeImgs, row.modelImg, row.carTypeImgsPc, row.carTypeImgsH5];
+  const year = modelYear(row.vehicleYear, row.carYear, row.year) ??
+    modelYear(...images.map(image => /[\/_-](20\d{2})[\/_-]/.exec(string(image))?.[1]),
+      /(?:^|\D)(20\d{2})(?!\d)/.exec(id)?.[1]);
   const trim = string(row.vehicleModel ?? row.carName ?? row.versionName ?? row.editionName ?? row.name);
   const description = [row.vehicleSpecs, row.vehicleType, trim].map(string).join(' ');
   const energy = /增程|REEV/i.test(description) ? '增程' : /纯电|BEV/i.test(description) ? '纯电' :
     energyHint === '增程' ? '增程' : energyHint === '纯电' || bevModels.has(model.toUpperCase()) ? '纯电' : null;
-  const image = trustedImage(row.carTypeImgsDemo) ?? trustedImage(row.carTypeImgs);
-  return id && year && trim && energy ? { id, year, trim, energy, provider, image } : null;
+  const image = images.map(trustedImage).find(Boolean);
+  return id && year && trim && energy ? { id, year: String(year), trim, energy, provider, image } : null;
 }
 
 const historicalC11 = query(config, { carType: 'C11-230801' });
@@ -96,7 +98,7 @@ export async function fetchMarketVariants(model: string, code: string, signal?: 
     for (const row of list(records(current.data).modelList)) add(row, 'v4');
     for (const group of list(previous.data)) {
       for (const [field, rows] of Object.entries(group)) {
-        const hint = /extend|reev/i.test(field) ? '增程' : /pure|bev/i.test(field) ? '纯电' : '';
+        const hint = energyGroup(field);
         for (const row of list(rows)) add(row, 'legacy', hint);
       }
     }
@@ -107,7 +109,7 @@ export async function fetchMarketVariants(model: string, code: string, signal?: 
       if (Array.isArray(value)) { for (const item of value) collect(item, hint); return; }
       const row = records(value);
       add(row, 'sale', hint);
-      for (const [field, nested] of Object.entries(row)) collect(nested, /extend|reev/i.test(field) ? '增程' : /pure|bev/i.test(field) ? '纯电' : hint);
+      for (const [field, nested] of Object.entries(row)) collect(nested, energyGroup(field) || hint);
     }
     collect(sale.data);
   }
@@ -120,6 +122,12 @@ export async function fetchMarketVariants(model: string, code: string, signal?: 
   }
   checkEmpty(variants.size);
   return [...variants.values()].sort((a, b) => b.year.localeCompare(a.year));
+}
+
+function energyGroup(field: string) {
+  // "pureEVList" also contains the letters "reEV".
+  if (/pure|bev/i.test(field)) return '纯电';
+  return /extend|reev/i.test(field) ? '增程' : '';
 }
 
 export async function fetchMarketColors(variant: MarketVariant, signal?: AbortSignal): Promise<MarketColor[]> {
@@ -137,7 +145,8 @@ export async function fetchMarketColors(variant: MarketVariant, signal?: AbortSi
   }
   for (const url of urls) {
     const product = records((await read(url)).data);
-    if (product.vehicleYear && string(product.vehicleYear) !== year || product.vehicleModel && string(product.vehicleModel) !== trim) continue;
+    const productYear = modelYear(product.vehicleYear, product.carYear, product.year);
+    if (productYear && String(productYear) !== year || product.vehicleModel && string(product.vehicleModel) !== trim) continue;
     const description = [product.vehicleSpecs, product.vehicleType].map(string).join(' ');
     if (/增程|REEV/i.test(description) && energy !== '增程' || /纯电|BEV/i.test(description) && energy !== '纯电') continue;
     const available = colors(product);
@@ -153,7 +162,7 @@ function colors(product: Record<string, unknown>) {
   for (const row of list(product.outColor)) {
     const color = string(row.color);
     if (!color || out.has(color)) continue;
-    for (const value of [row.appearanceCarImgs, row.slideshowImgsPc, row.slideshowImgsH5, row.image]) {
+    for (const value of [row.appearanceCarImgs, row.appearanceCarImgsPc, row.appearanceCarImgsH5, row.slideshowImgsPc, row.slideshowImgsH5, row.image]) {
       const url = trustedImage(value);
       if (url) { out.set(color, { color, url }); break; }
     }
@@ -163,7 +172,7 @@ function colors(product: Record<string, unknown>) {
 
 function trustedImage(value: unknown) {
   try {
-    const url = new URL(string(value));
+    const url = new URL(string(value).replace(/^http:/i, 'https:'));
     if (url.protocol === 'https:' && !url.username && !url.password && !url.port && imageHosts.has(url.hostname)) return url.href;
   } catch { /* Missing or unpublished image. */ }
   return undefined;

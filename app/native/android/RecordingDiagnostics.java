@@ -38,20 +38,22 @@ final class RecordingDiagnostics {
             if (row == null) continue;
             int pid = row.optInt("pid");
             row.remove("pid");
-            if (Build.VERSION.SDK_INT < 30 || pid <= 0 || row.has("stoppedAt")) continue;
-            JSONObject next = rows.optJSONObject(i + 1);
-            long end = next == null ? System.currentTimeMillis() : next.optLong("startedAt");
-            long last = row.optLong("lastTickAt", row.optLong("startedAt"));
-            try {
-                ActivityManager manager = context.getSystemService(ActivityManager.class);
-                // The OS returns most recent first. Retain the earliest matching death after the last heartbeat.
-                for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(context.getPackageName(), pid, 16)) {
-                    long at = exit.getTimestamp();
-                    if (at < last || at > end || !context.getPackageName().equals(exit.getProcessName())) continue;
-                    row.put("processExitAt", at).put("processExitReason", exit.getReason());
-                    end = at;
-                }
-            } catch (RuntimeException | JSONException unavailable) { /* Exit history is optional on OEM builds. */ }
+            if (pid <= 0 || row.has("stoppedAt")) continue;
+            if (Build.VERSION.SDK_INT >= 30) {
+                JSONObject next = rows.optJSONObject(i + 1);
+                long end = next == null ? System.currentTimeMillis() : next.optLong("startedAt");
+                long last = row.optLong("lastTickAt", row.optLong("startedAt"));
+                try {
+                    ActivityManager manager = context.getSystemService(ActivityManager.class);
+                    // The OS returns most recent first. Retain the earliest matching death after the last heartbeat.
+                    for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(context.getPackageName(), pid, 16)) {
+                        long at = exit.getTimestamp();
+                        if (at < last || at > end || !context.getPackageName().equals(exit.getProcessName())) continue;
+                        row.put("processExitAt", at).put("processExitReason", exit.getReason());
+                        end = at;
+                    }
+                } catch (RuntimeException | JSONException unavailable) { /* Exit history is optional on OEM builds. */ }
+            }
         }
         return rows;
     }
@@ -85,6 +87,22 @@ final class RecordingDiagnostics {
             }
             while (hours.length() > 48) hours.remove(0);
             bucket.put("ticks", bucket.optLong("ticks") + 1);
+            save();
+        } catch (JSONException ignored) {}
+    }
+
+    void result(String kind, long now) {
+        try {
+            JSONObject row = sessions.getJSONObject(sessions.length() - 1);
+            row.put("lastResult", kind).put("lastResultAt", now);
+            boolean reply = kind.equals("committed") || kind.equals("repeat") || kind.equals("invalidTime");
+            if (!reply) row.put("lastFailure", kind).put("lastFailureAt", now);
+            JSONArray hours = row.getJSONArray("hours");
+            JSONObject bucket = hours.optJSONObject(hours.length() - 1);
+            if (bucket != null) {
+                bucket.put(kind, bucket.optLong(kind) + 1);
+                if (reply) bucket.put("replies", bucket.optLong("replies") + 1);
+            }
             save();
         } catch (JSONException ignored) {}
     }

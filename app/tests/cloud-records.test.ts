@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendCloudFrame, cloudDay, cloudFrame, dayStart, energyParts, officialCharge, mergeTripFrames, RepeatedReportParking } from '../src/data/cloud/records.ts';
+import { energyWindow, sumEnergyComposition } from '../src/data/energyComposition.ts';
 import { CloudRateLimited, VehiclePolling, vehicleRateLimited } from '../src/data/cloud/polling.ts';
 import { deriveTrips, framesOf, withChargePositions } from '../src/data/ha/measurements.ts';
 import type { Frame, Reading } from '../src/data/ha/measurements.ts';
@@ -15,20 +16,17 @@ import type { Tariff } from '../src/data/types.ts';
 const start = Date.UTC(2026, 10, 22, 16);
 const frame = (second: number, data: Reading): Frame => ({ at: start + second * 1000, data, changed: ['power', 'speed', 'odometer'] });
 
-test('repeated timestamps confirm parking after three polling intervals without duplicating measurements', () => {
+test('repeated timestamps cannot confirm parking by elapsed wall time; a fresh plug change can end the drive', () => {
   const tracker = new RepeatedReportParking();
   const moving = frame(30, { motion: 'driving', odometer: 502 });
   const parked = { ...moving, pollIntervalMs: 60_000, data: { motion: 'parked', odometer: 502 } };
   tracker.observe(moving, moving.at);
   assert.equal(tracker.observe(parked, moving.at + 1), undefined);
   assert.equal(tracker.observe(parked, moving.at + 180_000), undefined);
-  const end = tracker.observe(parked, moving.at + 180_001)!;
-  assert.equal(end.tripBoundary, 'parked');
-  assert.equal(tracker.observe(parked, moving.at + 240_000), undefined);
-  const trips = deriveTrips([frame(0, { motion: 'driving', odometer: 500 }), moving, end], 'live');
-  assert.equal(trips.length, 1);
-  assert.equal(trips[0].distanceKm, 2);
-  assert.equal(trips[0].endedAt, moving.at);
+  assert.equal(tracker.observe(parked, moving.at + 180_001), undefined);
+  const stale = new RepeatedReportParking();
+  stale.observe(moving, moving.at);
+  assert.equal(stale.observe({ ...parked, data: { charge: 'plugged' } }, moving.at + 180_000), undefined);
 
   const plugged = new RepeatedReportParking();
   plugged.observe(moving, moving.at);
@@ -87,11 +85,11 @@ test('Vehicle location is optional for cloud journey sampling', () => {
 
 test('Trip detail derives range and zero-speed duration from observed samples only', () => {
   const [trip] = deriveTrips([
-    frame(0, { motion: 'driving', speed: 58, odometer: 100, range: 305, soc: 61, batteryMinTemp: -1 }),
+    frame(0, { motion: 'driving', speed: 58, odometer: 100, range: 305, rangeBasis: 'live', soc: 61, batteryMinTemp: -1 }),
     frame(60, { motion: 'driving', speed: 0, soc: 60.5 }),
     frame(120, { motion: 'driving', speed: 0, soc: 60, odometer: 102 }),
     frame(360, { motion: 'driving', speed: 0, odometer: 110 }),
-    frame(420, { motion: 'parked', speed: 22, odometer: 112, range: 290, soc: 58 }),
+    frame(420, { motion: 'parked', speed: 22, odometer: 112, range: 290, rangeBasis: 'live', soc: 58 }),
   ].map(row => ({ ...row, changed: [...row.changed, 'soc', 'batteryMinTemp'] })), 'live');
   assert.equal(trip.socSamples?.[1].value, 60.5);
   assert.deepEqual(trip.batteryTemperatures?.slice(0, 2), [{ at: start, value: -1 }, { at: start + 60_000, value: null }]);
@@ -242,6 +240,22 @@ test('Cloud energy uses China calendar windows and rejects partial breakdown tot
   assert.equal(energyParts({ driverEC: 5, acEC: 0, otherEC: null }).total, null);
 });
 
+test('current calendar periods include today, Monday and leap days', () => {
+  assert.deepEqual(energyWindow('week', '2026-01-02'), { from: '2025-12-29', through: '2026-01-02', days: 5 });
+  assert.deepEqual(energyWindow('month', '2024-02-29'), { from: '2024-02-01', through: '2024-02-29', days: 29 });
+  assert.deepEqual(energyWindow('day', '2026-01-02'), { from: '2026-01-02', through: '2026-01-02', days: 1 });
+});
+
+test('composition counts only distinct days with all three readings, including confirmed zeros', () => {
+  const zero = { drive: 0, climate: 0, other: 0 };
+  const one = { drive: 3, climate: 1, other: 0 };
+  const rows = [{ day: '2026-01-01', composition: zero }, { day: '2026-01-02' },
+    { day: '2026-01-03', composition: one }, { day: '2026-01-03', composition: one }];
+  assert.deepEqual(sumEnergyComposition(rows, '2026-01-01', '2026-01-03'), { parts: one, count: 2 });
+  assert.deepEqual(sumEnergyComposition(rows, '2026-01-02', '2026-01-02'), { parts: null, count: 0 });
+  assert.deepEqual(sumEnergyComposition(rows, '2026-01-01', '2026-01-01'), { parts: zero, count: 1 });
+});
+
 test('a duplicate adds no samples and the next parked meter reading accounts for the final gap', () => {
   const stopped = frame(0, { motion: 'parked', odometer: 100 });
   const drive = frame(10, { motion: 'driving', speed: 30, odometer: 100 });
@@ -345,7 +359,7 @@ test('a sparse 14 km drive survives foreground writes, legacy gap markers and re
     ? [f, { at: f.at + 1, changed: [], data: {} }] : [f]).concat(park);
   const replay = mergeTripFrames([park], drive.toReversed());
   for (const frames of [saved, legacy, replay, mergeTripFrames(replay, drive)]) {
-    const trips = deriveTrips(frames, 'live', null, park.at + 60_000);
+    const trips = deriveTrips([...frames, { ...park, at: park.at + 60_000 }], 'live', null, park.at + 60_000);
     assert.equal(trips.length, 1);
     const [trip] = trips;
     assert.equal(trip.id, 'live-' + start);
@@ -376,7 +390,7 @@ test('cloud outages preserve a driving session until the frozen watchdog or a co
   assert.equal(resumed.startedAt, start + 1_900_000);
   const after = moving(450, 108);
   for (const boundary of [
-    frame(36, { motion: 'parked' }), frame(36, { charge: 'charging' }),
+    frame(36, { charge: 'charging' }),
     { at: first[1].at + 1, changed: [], data: {}, tripBoundary: 'ended' } as Frame,
     { at: first[1].at + 1, changed: [], data: {}, tripBoundary: 'interrupted' } as Frame,
   ]) {
@@ -398,12 +412,12 @@ test('a brief neutral or gearless stop and a missing motion report keep the driv
     const stopped = report(24, 101, gear, false);
     const frames = [report(0, 100, 0, false), startDrive, stopped, frame(42, { soc: 80 }), resume, park];
     assert.equal(deriveTrips(frames, 'live', null, park.at + 59_000)[0].endedAt, null);
-    const trips = deriveTrips(frames, 'live', null, park.at + 60_000);
+    const trips = deriveTrips([...frames, { ...park, at: park.at + 60_000 }], 'live', null, park.at + 60_000);
     assert.equal(trips.length, 1);
     assert.equal(trips[0].distanceKm, 2);
     assert.equal(trips[0].complete, true);
     assert.equal(trips[0].speeds.find(s => s.at === stopped.at)?.value, 0);
-    assert.equal(deriveTrips([startDrive, stopped, report(240, 101, 3, true)], 'live').length, 2);
+    assert.equal(deriveTrips([startDrive, stopped, report(240, 101, 3, true)], 'live').length, 1);
   }
 });
 
@@ -444,4 +458,15 @@ test('delayed vehicle frames keep their measurement time and cannot refresh live
   assert.equal(cloudFrame(state, false, start + 1_800_001), null);
   assert.equal(cloudFrame({ ...state, reportedAt: null }, false, start + 300_000)?.at, start + 300_000);
   assert.equal(cloudFrame({ ...state, reportedAt: null, recordingFallbackAt: undefined }, false, start), null);
+});
+
+test('continuously received unknown motion and advancing mileage stay on the same trip', () => {
+  const frames = [frame(0, { motion: 'driving', odometer: 100 }), frame(6, { motion: 'driving', odometer: 100 }),
+    ...[12, 72, 132, 192].map((s, i) => frame(s, { speed: 0, odometer: 100 + i })),
+    frame(252, { motion: 'driving', odometer: 104 })];
+  const trips = deriveTrips(frames, 'live', null, frames.at(-1)!.at);
+  assert.equal(trips.length, 1);
+  assert.equal(trips[0].distanceKm, 4);
+  assert.equal(trips[0].endedAt, null);
+  assert.equal(trips[0].reconstructed, undefined);
 });

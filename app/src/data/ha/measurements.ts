@@ -17,6 +17,18 @@ export type Trip = TripSummary & { route: Point[]; speeds: { at: number; value: 
 export type Charge = ChargeSession & { position?: Point; powers: { at: number; value: number }[]; powerTimeline?: MetricSample[]; socSamples?: MetricSample[]; batteryTemperatures?: MetricSample[]; group?: 'archive'; active?: boolean;
   energyBasis?: 'official' | 'soc'; sampledId?: string; minRecordedBatteryTempC?: number };
 
+const haRangeBases = new Set(['live', 'CLTC:ev', 'WLTC:ev', 'CLTC:total', 'WLTC:total', 't03:expected']);
+function rangeKm(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+export function haTripRange(raw: Record<string, unknown>, ended: boolean) {
+  const rangeStartKm = rangeKm(raw.start_range_km);
+  const rangeEndKm = ended ? rangeKm(raw.end_range_km) : null;
+  const basis = raw.start_range_basis;
+  return { rangeStartKm, rangeEndKm, rangeComparable: rangeStartKm !== null && rangeEndKm !== null &&
+    typeof basis === 'string' && haRangeBases.has(basis) && basis === raw.end_range_basis };
+}
+
 const missing = new Set(['', 'unavailable', 'unknown', 'none', 'null', 'nan', '—']);
 export const numberOf = (value: unknown): number | null => {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
@@ -241,7 +253,8 @@ function splitCloudTrips(frames: Frame[], now?: number): Segment[] {
     const km = numberOf(frame.data.odometer);
     const driving = drivingOf(frame.data) === true;
     const plugged = !driving && pluggedIn(frame);
-    if (active && parkedSince !== undefined && previous && frame.at - parkedSince >= parkingConfirmation(previous) && driving) finish(false);
+    const advanced = km !== null && baseline && (diff(baseline.data.odometer, km) ?? 0) > 0;
+    const parked = !driving && frame.data.motion === 'parked' && (numberOf(frame.data.speed) ?? 0) <= 0;
 
     if (!active) {
       const delta = baseline && diff(baseline.data.odometer, km);
@@ -264,22 +277,22 @@ function splitCloudTrips(frames: Frame[], now?: number): Segment[] {
       }
       active.partial ||= !!previous && frame.at - previous.at > cloudSampleGap;
       active.frames.push(frame);
-      if (driving) {
+      if (driving || advanced && !parked && !plugged) {
         lastMovingAt = frame.at;
         parkedSince = undefined;
-      } else {
+      } else if (plugged) {
+        finish(false);
+      } else if (parked) {
+        if (advanced || previous && frame.at - previous.at > Math.max(cloudSampleGap, 2 * (frame.pollIntervalMs ?? 0))) parkedSince = undefined;
         parkedSince ??= frame.at;
-        if (plugged || frame.at - parkedSince >= parkingConfirmation(frame)) finish(false);
-      }
+        if (frame.at - parkedSince >= parkingConfirmation(frame)) finish(false);
+      } else parkedSince = undefined;
     }
     if (km !== null && km >= 0) baseline = frame;
     else if (plugged) baseline = undefined;
     previous = frame;
   }
-  if (active && now !== undefined && previous) {
-    if (parkedSince !== undefined && now - parkedSince >= parkingConfirmation(previous)) finish(false);
-    else if (now - previous.at > cloudFrozenTime) finish(true);
-  }
+  if (active && now !== undefined && previous && now - previous.at > cloudFrozenTime) finish(true);
   if (active) trips.push({ ...active, partial: true });
   return trips;
 }
@@ -380,7 +393,7 @@ function tripFrom(segment: Segment, id: string, source: 'ha' | 'phone' | 'live',
     gap: partial || !route.length || !usableRoute,
     socStart, socEnd, socSamples, batteryTemperatures: batteryTemperatureSamples(frames, start, end ?? Infinity),
     rangeStartKm: numberOf(first.range), rangeEndKm: numberOf(last.range),
-    rangeComparable: first.rangeBasis === last.rangeBasis,
+    rangeComparable: (source !== 'live' || !!first.rangeBasis) && first.rangeBasis === last.rangeBasis,
   };
 }
 

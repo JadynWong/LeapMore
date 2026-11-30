@@ -1,10 +1,14 @@
+import { seatInfo, seatReading, seats, type SeatFeature, type SeatPosition } from '../cabin.ts';
 import md5 from 'blueimp-md5';
-import type { CarState } from '../types';
+import type { CarState, Vehicle } from '../types';
 import type { PreparationContent, PreparationEdit } from './preparation';
 import type { PreheatEdit } from './preheat';
+import { chargeControlId } from './chargeControl.ts';
+import { doorLockCommandId } from './controlReceipts.ts';
+import { sentryCommandId } from './sentryControl.ts';
+import { windowCommandId, windowCommandValue, type WindowTarget } from './windowControl.ts';
 
-export type WindowTarget = 'closed' | 'vent' | 'half' | 'full';
-export type ClimateMode = 'cool' | 'heat' | 'vent' | 'def';
+export type ClimateMode = 'auto' | 'cool' | 'heat' | 'vent' | 'def';
 export type CabinHeater = 'steeringHeat' | 'mirrorHeat';
 export type ChargePlanPatch = { limit?: number; enabled?: boolean; start?: string; end?: string; days?: number[] };
 export type Destination = { name: string; address: string; lat: number; lon: number; poiId?: string };
@@ -13,11 +17,13 @@ export type RemoteCommand =
   | { kind: 'trunk' | 'shade'; open: boolean }
   | { kind: 'window'; position: WindowTarget }
   | { kind: 'find' }
-  | { kind: 'climate'; on: boolean; mode: ClimateMode; temp: number; fan: number; preset?: boolean }
-  | { kind: 'seat'; feature: 'seat' | 'vent'; level: number }
+  | { kind: 'climate'; on: boolean; mode: ClimateMode; temp: number; fan: number; preset?: boolean; checkMode?: boolean }
+  | { kind: 'seat'; position?: SeatPosition; feature: 'seat' | 'vent'; level: number }
   | { kind: 'cabinHeat'; feature: CabinHeater; on: boolean }
   | { kind: 'charge'; plan: ChargePlanPatch }
   | { kind: 'charge'; health: boolean }
+  | { kind: 'stopCharge' }
+  | { kind: 'unlockChargeConnector' }
   | { kind: 'sentry'; on: boolean; onlyWhenParkedOff?: true }
   | { kind: 'prepare'; content: PreparationContent }
   | { kind: 'prepareSchedule'; edit: PreparationEdit }
@@ -33,8 +39,7 @@ export function needsParkingSentry(state: CarState, now = Date.now()) {
 export class RemoteCommandError extends Error {}
 export class OperationPinRejected extends RemoteCommandError {}
 
-const windowValues = { closed: '0', vent: '2', half: '5', full: '10' };
-const climateModes = { cool: 'cold', heat: 'hot', vent: 'nohotcold', def: 'nohotcold' };
+export const climateModes = { auto: 'nohotcold', cool: 'cold', heat: 'hot', vent: 'nohotcold', def: 'nohotcold' };
 export const weekdays = [0, 1, 2, 3, 4, 5, 6];
 
 export function chargeRepeatDays(circulation: number | null, cycles: unknown): number[] | null {
@@ -81,26 +86,31 @@ export function chargePlanState(patch: ChargePlanPatch, current: Record<string, 
   return state;
 }
 
-export function encodeRemote(command: Exclude<RemoteCommand, { kind: 'preheat' | 'prepareSchedule' }>, plan: Record<string, unknown> = {}) {
+export function encodeRemote(command: Exclude<RemoteCommand, { kind: 'preheat' | 'prepareSchedule' }>, plan: Record<string, unknown> = {}, vehicle?: Vehicle) {
   switch (command.kind) {
-    case 'lock': return { id: 110, state: { value: command.locked ? 'lock' : 'unlock' } };
-    case 'sentry': return { id: 400, state: { value: command.on ? 'on' : 'off' } };
+    case 'lock': return { id: doorLockCommandId, state: { value: command.locked ? 'lock' : 'unlock' } };
+    case 'sentry': return { id: sentryCommandId, state: { value: command.on ? 'on' : 'off' } };
     case 'prepare': return { id: 360, state: command.content };
     case 'find': return { id: 120, state: { value: 'true' } };
     case 'trunk': return { id: 130, state: { value: String(command.open) } };
-    case 'window': return { id: 230, state: { value: windowValues[command.position] } };
+    case 'window': return { id: windowCommandId, state: { value: windowCommandValue(command.position, vehicle) } };
     case 'shade': return { id: 240, state: { value: command.open ? '10' : '0' } };
     case 'climate': {
       const { on, mode, fan, temp, preset } = command;
       return { id: 170, state: {
-        operate: !on ? 'off' : mode === 'def' ? 'auto' : 'manual',
+        operate: !on ? 'off' : mode === 'def' || mode === 'auto' ? 'auto' : 'manual',
         mode: on ? climateModes[mode] : 'nohotcold',
         circle: on && (mode === 'def' || preset && (mode === 'cool' || mode === 'heat')) ? 'in' : 'out',
         position: 'all', temperature: String(temp), windlevel: fan,
         wshld: on && mode === 'def' ? '2' : !on || preset ? '1' : '0',
       } };
     }
-    case 'seat': return { id: command.feature === 'seat' ? 301 : 370, state: { position: 'driver', level: String(command.level) } };
+    case 'seat': {
+      const seat = seatInfo(command.position ?? 'driver');
+      if (!seat || !seat[command.feature === 'seat' ? 'heat' : 'vent'] || !Number.isInteger(command.level) || command.level < 0 || command.level > 3)
+        throw new RemoteCommandError('座位或档位无效。');
+      return { id: command.feature === 'seat' ? 301 : 370, state: { position: seat.remote, level: String(command.level) } };
+    }
     case 'cabinHeat': {
       const setting = command.on ? '2' : '1';
       return command.feature === 'steeringHeat' ? { id: 320, state: { level: setting } } : { id: 440, state: { value: setting } };
@@ -108,6 +118,8 @@ export function encodeRemote(command: Exclude<RemoteCommand, { kind: 'preheat' |
     case 'charge': return 'health' in command
       ? { id: null, state: command.health ? '1' : '0' }
       : { id: 190, state: chargePlanState(command.plan, plan) };
+    case 'stopCharge': return { id: chargeControlId.stopCharge, state: { value: 'finish' } };
+    case 'unlockChargeConnector': return { id: chargeControlId.unlockChargeConnector, state: { operation: 'unlock' } };
     case 'navigation': {
       const { name, address, lat, lon, poiId } = command.destination;
       return { id: 180, state: { addresskey: poiId ?? '', address, addressname: name, latitude: String(lat), longitude: String(lon), linenum: '0' } };
@@ -133,10 +145,18 @@ export function matchesRemoteState(command: RemoteCommand, state: CarState): boo
     case 'window': return command.position === 'closed'
       ? state.windowOpen === false
       : state.windowOpen === true && reportedWindowPosition(state.windowPercent) === command.position;
-    case 'climate': return state.climateOn === command.on && (!command.on || state.climateTempC === command.temp && state.climateFan === command.fan);
-    case 'seat': return (command.feature === 'seat' ? state.seatHeat : state.seatVent) === command.level;
+    case 'climate': return state.climateOn === command.on && (!command.on || state.climateTempC === command.temp &&
+      (command.mode === 'auto' || state.climateFan === command.fan) && (!command.checkMode || state.climateMode === command.mode));
+    case 'prepare': {
+      const targets = preparationSeatTargets(command.content.seat_setting);
+      return !!targets?.some(t => seatInfo(t.position).row > 1) && targets.every(t => seatReading(state, t.position, t.feature) === t.level);
+    }
+    case 'seat': return seatReading(state, command.position ?? 'driver', command.feature === 'seat' ? 'heat' : 'vent') === command.level;
     case 'cabinHeat': return state[command.feature] === command.on;
     case 'charge': return 'health' in command && state.healthCharging === command.health;
+    case 'stopCharge': return state.charging !== 'charging' && (state.chargeStatusCode === 0 || state.chargeStatusCode === 2 ||
+      state.chargeStatusCode === 4 || state.chargeStatusCode === 6);
+    case 'unlockChargeConnector': return state.chargeConnectorLocked === false;
     default: return false;
   }
 }
@@ -145,9 +165,70 @@ export type ConfirmedControl = { command: RemoteCommand; sentAt: number; confirm
 export const controlEchoWindow = 25_000;
 
 export function awaitingControlEcho(state: CarState | undefined, confirmation: ConfirmedControl, now: number) {
+  if (confirmation.command.kind === 'lock') {
+    const at = state?.reportedAt ?? state?.recordingFallbackAt ?? 0;
+    if (!state || state.locked === null || at < confirmation.sentAt) return true;
+    return !matchesRemoteState(confirmation.command, state) && at <= confirmation.confirmedAt;
+  }
   const reportedAt = state?.reportedAt ?? state?.updatedAt ?? 0;
   return now < confirmation.confirmedAt + controlEchoWindow && reportedAt < confirmation.confirmedAt + 5_000 &&
     (!state || reportedAt < confirmation.sentAt || !matchesRemoteState(confirmation.command, state));
+}
+
+export type PreparationSeat = { position: SeatPosition; feature: SeatFeature; level: number };
+
+// The CN editor derives isHeat from the front seats first, then prefers heat in row two.
+export function preparationHeatSummary(targets: PreparationSeat[]) {
+  for (const pos of ['driver', 'copilot'] as const) {
+    const front = targets.find(t => t.position === pos);
+    if (front) return front.feature === 'heat';
+  }
+  const secondRow = targets.filter(t => seatInfo(t.position).row === 2);
+  return (secondRow.length ? secondRow : targets).some(t => t.feature === 'heat');
+}
+
+export function preparationSeatTargets(setting: unknown) {
+  if (!setting || typeof setting !== 'object' || Array.isArray(setting)) return null;
+  const fields = setting as Record<string, unknown>;
+  const targets: PreparationSeat[] = [];
+  if (fields.enable === false) return targets;
+  for (const seat of seats) {
+    const value = fields[seat.preset];
+    if (value == null || String(value) === '0') continue;
+    const code = String(value);
+    if (!/^1?[1-3]$/.test(code)) return null;
+    const feature = code.length === 2 ? 'vent' : 'heat';
+    if (!seat[feature]) return null;
+    targets.push({ position: seat.position, feature, level: Number(code) % 10 });
+  }
+  if (targets.length && fields.isHeat != null && fields.isHeat !== preparationHeatSummary(targets)) return null;
+  return targets;
+}
+
+export function matchesReportedCommand(command: RemoteCommand, before: CarState, frame: CarState, sentAt: number) {
+  if (command.kind === 'lock') {
+    const at = frame.reportedAt ?? frame.recordingFallbackAt ?? 0;
+    return at >= sentAt && at > (before.reportedAt ?? before.recordingFallbackAt ?? 0) && matchesRemoteState(command, frame);
+  }
+  if (command.kind === 'stopCharge' || command.kind === 'unlockChargeConnector') {
+    const reported = frame.reportedAt ?? frame.recordingFallbackAt ?? 0;
+    const beforeAt = before.reportedAt ?? before.recordingFallbackAt ?? 0;
+    return reported > beforeAt && reported >= sentAt - 5_000 && matchesRemoteState(command, frame) && !matchesRemoteState(command, before);
+  }
+  const reported = frame.reportedAt ?? 0;
+  if (reported <= (before.reportedAt ?? 0) || !matchesRemoteState(command, frame)) return false;
+  if (requiresSeatReadback(command)) return reported >= sentAt;
+  return reported >= sentAt - 5_000 && !matchesRemoteState(command, before);
+}
+
+export function requiresSeatReadback(command: RemoteCommand) {
+  if (command.kind === 'prepare') return preparationSeatTargets(command.content.seat_setting)?.some(t => seatInfo(t.position).row > 1) === true;
+  return command.kind === 'seat' && seatInfo(command.position ?? 'driver').row > 1;
+}
+
+export function seatCommandFeedback(command: RemoteCommand, ack: 'pending' | 'confirmed' | 'failed', matched: boolean) {
+  if (ack === 'failed') return 'failed';
+  return matched && (command.kind === 'seat' || ack === 'confirmed') ? 'observed' : 'pending';
 }
 
 export function confirmedStatePatch(command: RemoteCommand): Partial<CarState> | null {
@@ -156,9 +237,11 @@ export function confirmedStatePatch(command: RemoteCommand): Partial<CarState> |
     case 'lock': return { locked: command.locked };
     case 'trunk': return { trunkOpen: command.open };
     case 'shade': return { sunshadeOpen: command.open, sunshadePercent: command.open ? 100 : 0 };
-    case 'window': return { windowOpen: command.position !== 'closed', windowPercent: Array<number>(4).fill(Number(windowValues[command.position]) * 10) };
-    case 'climate': return command.on ? { climateOn: true, climateTempC: command.temp, climateFan: command.fan } : { climateOn: false };
-    case 'seat': return command.feature === 'seat' ? { seatHeat: command.level } : { seatVent: command.level };
+    case 'window': return { windowOpen: command.position !== 'closed', windowPercent: undefined };
+    case 'climate': return command.on ? { climateOn: true, climateTempC: command.temp,
+      ...(command.checkMode && command.mode !== 'auto' && command.mode !== 'def' && { climateMode: command.mode }),
+      ...(command.mode !== 'auto' && { climateFan: command.fan }) } : { climateOn: false };
+    case 'seat': return requiresSeatReadback(command) ? null : command.position === 'copilot' ? { seatLevels: { copilot: { [command.feature === 'seat' ? 'heat' : 'vent']: command.level } } } : command.feature === 'seat' ? { seatHeat: command.level } : { seatVent: command.level };
     case 'cabinHeat': return { [command.feature]: command.on };
     case 'charge': return 'health' in command ? { healthCharging: command.health } : null;
     default: return null;
@@ -167,6 +250,11 @@ export function confirmedStatePatch(command: RemoteCommand): Partial<CarState> |
 
 export function applyConfirmedControls(state: CarState | undefined, confirmations: ConfirmedControl[], now: number) {
   if (!state) return state;
-  return confirmations.reduce((current, confirmation) => awaitingControlEcho(state, confirmation, now)
-    ? { ...current, ...confirmedStatePatch(confirmation.command) } : current, state);
+  return confirmations.reduce((current, confirmation) => {
+    if (!awaitingControlEcho(state, confirmation, now)) return current;
+    const patch = confirmedStatePatch(confirmation.command);
+    if (patch?.seatLevels?.copilot) return { ...current, seatLevels: { ...current.seatLevels,
+      copilot: { ...current.seatLevels?.copilot, ...patch.seatLevels.copilot } } };
+    return { ...current, ...patch };
+  }, state);
 }

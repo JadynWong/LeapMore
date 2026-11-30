@@ -64,8 +64,8 @@ export function LocationPage() {
   const point = raw && raw.coordinate !== 'unknown' ? mapPoint(raw) : null;
   const formatted = raw ? raw.lat.toFixed(m.simulated ? 4 : 6) + ', ' + raw.lon.toFixed(m.simulated ? 4 : 6) : '暂无定位';
   const updated = raw ? m.simulated ? '2 分钟前' : stamp(raw.at) : '';
-  const addressResult = useAmapAddress(point, !m.simulated);
-  const demoAddress = m.simulated && key && raw;
+  const addressResult = useAmapAddress(m.canResolveVehicleAddress ? point : null, !m.simulated);
+  const demoAddress = m.simulated && m.canResolveVehicleAddress && key && raw;
   const addressLabel = demoAddress ? '上海市浦东新区花木路 · 精度约 15 米' : addressResult.data;
   return <><AppBar title="车辆位置" back="/home" sub={updated ? '定位 ' + updated : undefined} /><div className="page no-nav location-page">
     {!permitted ? <div className="card grant-card"><div className="confirm-ic"><Icon name="locate" /></div><b>车辆定位未授权</b>
@@ -80,7 +80,7 @@ export function LocationPage() {
           <div className="location-summary"><div>
             <h2>{demoAddress ? '停车位 · 世纪公园' : addressLabel ? '车辆位置' : raw ? '坐标位置' : '暂无定位'}</h2>
             <p className="tiny muted">{addressLabel || (raw ? formatted + (!key ? ' · 未配置高德 Key，无法解析地址' : '') : '等待车辆位置更新，可检查定位实体映射。')}</p>
-          </div>{updated && <span className="pill">{updated}</span>}</div>
+          </div>{m.current.driving && m.current.speedKmh != null ? <span className="pill">{Math.round(m.current.speedKmh)} km/h</span> : updated && <span className="pill">{updated}</span>}</div>
           <div className="loc-actions">
             <button className="btn secondary sm" disabled={!point} onClick={() => {
               if (point) void openAmapNavigation(point, '车辆位置').catch(() => m.setToast('暂时无法打开高德地图'));

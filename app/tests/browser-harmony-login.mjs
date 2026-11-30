@@ -37,6 +37,7 @@ const fill = (label, value) => tab.run(`(() => { const input = document.querySel
 const click = text => tab.run(`[...document.querySelectorAll('button,a')].find(n=>n.textContent.trim()===${JSON.stringify(text)}).click()`);
 try {
   await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + fixture.toString() + ')()' });
+  await tab.send('Storage.clearDataForOrigin', { origin: new URL(base).origin, storageTypes: 'local_storage,indexeddb' });
   await tab.navigate(base + '#/login');
   await until("!!document.querySelector('[aria-label=同意条款]')");
   await tab.click('[aria-label=同意条款]');
@@ -60,5 +61,24 @@ try {
   assert.match(report, /lastLoginFailure[^\r\n]*"activeNetwork":true/);
   assert.match(report, /lastLoginFailure[^\r\n]*"nativeCode":2300060/);
   assert.doesNotMatch(report, /test-secret|test-user-id|13800001234|654321|private-network-message/);
-  console.log('鸿蒙模拟桥回归通过：网页误报离线、短信校验 DNS 失败、车辆授权 TLS 失败、原生网络快照和脱敏 TXT 导出。');
+  await tab.run('location.hash="/login"');
+  await until("document.body.innerText.includes('使用演示账号')");
+  await click('使用演示账号');
+  await until("document.body.innerText.includes('进入车辆')");
+  await click('进入车辆');
+  await until("location.hash === '#/home'");
+  await tab.run('location.hash="/records-source"');
+  for (const [stored, expected] of [['phone','off'],['hybrid','ha']]) {
+    await tab.run(`localStorage.setItem('leapmore.source', ${JSON.stringify(JSON.stringify(stored))})`);
+    await tab.reload();
+    await until(`JSON.parse(localStorage.getItem('leapmore.source')) === ${JSON.stringify(expected)} && document.querySelectorAll('.source-opt').length === 4`);
+    assert.deepEqual(await tab.run("[...document.querySelectorAll('.source-opt')].map(row=>[row.querySelector('b').textContent,row.disabled,row.getAttribute('aria-pressed')])"),
+      [['手机记录',true,'false'],['HA 同步',false,String(expected==='ha')],['手机记录 + HA 同步',true,'false'],['关闭记录',false,String(expected==='off')]]);
+    assert.equal(await tab.run("[...document.querySelectorAll('.source-opt:disabled')].every(row=>row.innerText.includes('无法使用')&&row.innerText.includes('后台持续采集车况'))"), true);
+  }
+  await tab.click('.source-opt:last-of-type');
+  await until("JSON.parse(localStorage.getItem('leapmore.source')) === 'off'");
+  await tab.run('location.hash="/background-guide"');
+  await until("document.body.innerText.includes('鸿蒙版无法在后台持续采集车况')");
+  console.log('鸿蒙模拟桥回归通过：登录与网络诊断、手机记录禁用、旧版数据源迁移和 HA 同步入口。');
 } finally { await tab.close(); }

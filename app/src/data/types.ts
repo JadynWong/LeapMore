@@ -1,4 +1,6 @@
+import type { CabinLimits, Fridge, FridgePosition, SeatLevels } from './cabin';
 import type { RangeReadings } from './powertrain.ts';
+import type { EnergyComposition } from './energyComposition.ts';
 
 /** 跨 UI 与数据层的稳定领域类型；真实字段以协议校对表为准。 */
 export type DataSource = 'fixture' | 'live' | 'replay' | 'ha' | 'phone';
@@ -18,6 +20,10 @@ export interface Vehicle {
   boundOwner?: boolean;
   carType?: string;
   abilities?: string[];
+  abilitySource?: 'abilities' | 'legacy';
+  seatLayout?: number;
+  hvac?: CabinLimits;
+  cabinEvidence?: string[];
   commandRights?: string[];
   grants?: { control: boolean; location: boolean; mileage: boolean };
 }
@@ -55,8 +61,12 @@ export interface CarState {
   climateOn: boolean | null;
   climateTempC?: number | null;
   climateFan?: number | null;
+  climateMode?: 'cool' | 'heat' | 'vent' | null;
   seatHeat?: number | null;
   seatVent?: number | null;
+  foldedSeats?: Partial<Record<'rearLeft' | 'rearRight', boolean>>;
+  seatLevels?: SeatLevels;
+  fridges?: Partial<Record<FridgePosition, Fridge>>;
   steeringHeat?: boolean | null;
   mirrorHeat?: boolean | null;
   stationaryGear?: boolean;
@@ -70,6 +80,8 @@ export interface CarState {
   batteryMinTempC?: number | null;
   batteryHeating?: boolean | null;
   chargeType?: 'ac' | 'dc';
+  chargeStatusCode?: number | null;
+  chargeConnectorLocked?: boolean | null;
   remainingChargeMinutes?: number | null;
   healthCharging?: boolean | null;
   latitude?: number | null;
@@ -97,6 +109,7 @@ export interface Tariff {
 
 export interface EnergyDay {
   day: string;
+  composition?: EnergyComposition;
   km: number | null;
   kwh: number | null;
   efficiency: number | null;

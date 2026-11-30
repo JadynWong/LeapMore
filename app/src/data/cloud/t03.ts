@@ -1,22 +1,9 @@
 import { vehicleTimestamp } from './records';
 
-const signals = {
-  '1204': ['soc'], '100003': ['socPrecise'], '1318': ['totalMileage'], '1319': ['speed'],
-  '3260': ['expectedMileage'], '2188': ['liveRemainingRange'], '1010': ['gearStatus'],
-  '2': ['longitude'], '3': ['latitude'], '1298': ['driverDoorLockStatus'], '1281': ['bbcmBackDoorStatus'],
-  '2646': ['leftFrontTirePressure'], '2653': ['rightFrontTirePressure'],
-  '2660': ['leftRearTirePressure'], '2667': ['rightRearTirePressure'],
-  '644': ['leftFrontWindowPercent'], '645': ['leftRearWindowPercent'],
-  '865': ['rightFrontWindowPercent'], '866': ['rightRearWindowPercent'],
-  '1693': ['driverWindowStatus'], '1694': ['rightFrontWindowStatus'],
-  '1695': ['leftRearWindowStatus'], '1696': ['rightRearWindowStatus'],
-  '1938': ['acSwitch'], '2183': ['acSetting'], '1941': ['acAirVolume'],
-  '1816': ['steeringWheelHeating'], '49': ['leftMirrorHeating'], '50': ['rightMirrorHeating'],
-  '1349': ['indoorTemp', 'interiorTemp'], '1177': ['batteryVoltage'],
-  '1178': ['batteryCurrent'], '1182': ['minSingleTemp', 'minBatteryTemp'], '1200': ['chargeRemainTime'], '1149': ['chargeState'],
-  '1197': ['dcInputFastCharge'],
-} as const;
-const booleanSignals = new Set(['1298', '1281', '1693', '1694', '1695', '1696', '1938', '1197', '1816', '49', '50']);
+import schema from './t03-signals.json' with { type: 'json' };
+
+const signals = schema.aliases;
+const booleanSignals = new Set(schema.boolean);
 
 export function normalizeT03(source: Record<string, unknown>) {
   // A named frame can include placeholder numeric fields. Prefer the named schema as a whole.
@@ -47,6 +34,6 @@ export function t03Timestamp(value: unknown) {
 }
 
 export function hasT03Telemetry(raw: Record<string, unknown>) {
-  return [...Object.keys(signals), '100003', '47', '48', '1724', '2100', '2101', '3724', '3725', '2190', '2191']
+  return [...Object.keys(signals), ...schema.additional]
     .some(id => (typeof raw[id] === 'number' || typeof raw[id] === 'string' && String(raw[id]).trim()) && Number.isFinite(Number(raw[id])));
 }

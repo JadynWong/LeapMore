@@ -1,6 +1,33 @@
 import type { MetricSample, Trip } from './ha/measurements.ts';
+import { energyWindow } from './energyComposition.ts';
 
 export const tripSampleGap = 180_000;
+
+function tripRange(trip: Trip) {
+  const valid = (km: number | null | undefined) => km != null && Number.isFinite(km) && km >= 0;
+  const rangeStart = valid(trip.rangeStartKm) ? trip.rangeStartKm! : null;
+  const rangeEnd = valid(trip.rangeEndKm) ? trip.rangeEndKm! : null;
+  const consumed = rangeStart !== null && rangeEnd !== null ? rangeStart - rangeEnd : 0;
+  const usable = trip.rangeComparable !== false && consumed > 0 && valid(trip.distanceKm);
+  return { rangeStart, rangeEnd, consumed: usable ? consumed : null };
+}
+
+export function weeklyRangeAchievement(trips: Trip[], today: string, timeZone?: string) {
+  const { from } = energyWindow('week', today);
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  let km = 0, consumedKm = 0, count = 0;
+  for (const trip of trips) {
+    if (trip.endedAt == null || trip.mileageRemainder || trip.reconstructed) continue;
+    const day = date.format(trip.startedAt);
+    if (day < from || day > today) continue;
+    const { consumed } = tripRange(trip);
+    if (consumed === null) continue;
+    consumedKm += consumed;
+    km += trip.distanceKm!;
+    count++;
+  }
+  return { percent: consumedKm ? 100 * km / consumedKm : null, count };
+}
 
 export function tripSampleMetrics(trip: Trip, samples: MetricSample[]) {
   let highestSpeed: number | null = null, stoppedMs: number | null = null;
@@ -19,10 +46,7 @@ export function tripSampleMetrics(trip: Trip, samples: MetricSample[]) {
     }
     previous = sample;
   }
-  const rangeStart = trip.rangeStartKm != null && trip.rangeStartKm >= 0 ? trip.rangeStartKm : null;
-  const rangeEnd = trip.rangeEndKm != null && trip.rangeEndKm >= 0 ? trip.rangeEndKm : null;
-  const consumed = rangeStart !== null && rangeEnd !== null ? rangeStart - rangeEnd : 0;
-  const achievement = trip.rangeComparable !== false && consumed > 0 && trip.distanceKm !== null && trip.distanceKm >= 0
-    ? trip.distanceKm / consumed * 100 : null;
+  const { rangeStart, rangeEnd, consumed } = tripRange(trip);
+  const achievement = consumed === null ? null : trip.distanceKm! / consumed * 100;
   return { highestSpeed, stoppedMs, rangeStart, rangeEnd, achievement };
 }

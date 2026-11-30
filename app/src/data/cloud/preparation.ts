@@ -1,13 +1,15 @@
+import { cabinCapabilities, climateFanControl, climateFanLevel, seatFolded, seatReading, seatInfo, seats, validClimate, type CabinReadings, type SeatPosition } from '../cabin.ts';
+export { permitsCommand } from '../cabin.ts';
 import type { Vehicle } from '../types';
 import type { Destination } from './remote';
-import { findClimatePreset } from './climatePresets.ts';
-import type { PreparationClimate } from './climatePresets';
-import { encodeRemote, RemoteCommandError } from './remote.ts';
+import { availableClimatePresets, findClimatePreset, manualClimateModes } from './climatePresets.ts';
+import type { ManualClimateMode, PreparationClimate } from './climatePresets';
+import { climateModes, encodeRemote, preparationHeatSummary, preparationSeatTargets, RemoteCommandError, type PreparationSeat } from './remote.ts';
 
 export type PreparationPreset = {
   id: string; name: string; destination: Destination | null;
-  climate: boolean; climatePreset?: PreparationClimate; temperature: number; fan: number;
-  seat: 'none' | 'heat' | 'vent'; steering: boolean; mirrors: boolean;
+  climate: boolean; climatePreset?: PreparationClimate; manualMode?: ManualClimateMode; temperature: number; fan: number;
+  seatSettings?: PreparationSeat[]; seat?: 'none' | 'heat' | 'vent'; seatPositions?: SeatPosition[]; steering: boolean; mirrors: boolean;
 };
 export type PreparationContent = Record<string, unknown>;
 export type PreparationPlan = {
@@ -19,29 +21,40 @@ export type PreparationEdit =
   | { action: 'toggle' | 'delete'; previous: PreparationPlan };
 
 export const preparationKey = (scope: string) => ['cloud', 'preparation-schedules', scope] as const;
-export const permitsCommand = (vehicle: Vehicle, id: number) =>
-  !vehicle.commandRights?.length || vehicle.commandRights.includes(String(id));
-export function permitsPreparationAction(vehicle: Vehicle, id: number) {
-  const { abilities, commandRights } = vehicle;
-  // rightList grants commands (e.g. climate 170). carPer describes model features (e.g. AC protocol 12).
-  if (vehicle.shared || commandRights?.length) {
-    if (!commandRights?.includes(String(id))) return false;
-    if (id !== 180) return true;
-  }
-  if (id === 180 && abilities?.includes('30')) return true;
-  // Older vehicle records can supply only the combined preparation capability list.
-  return !abilities?.length || abilities.includes(String(id === 370 ? 301 : id));
-}
+export const permitsPreparationAction = (vehicle: Vehicle, id: number) => cabinCapabilities(vehicle).action(id);
 export const preparationModules = {
   syn_path: 180, air_condition: 170, seat_setting: 301, steeringWheelHeatCtrl: 320, rearMirrorHeating: 440,
 } as const;
-export function allowsPreparationContent(vehicle: Vehicle, content: PreparationContent, scheduled: boolean, location: boolean) {
+// Older presets had one shared mode, always at level 3, and initially only the driver.
+export function presetSeats(preset: PreparationPreset): PreparationSeat[] {
+  if (preset.seatSettings) return preset.seatSettings;
+  const feature = preset.seat;
+  if (!feature || feature === 'none') return [];
+  return (preset.seatPositions ?? ['driver']).map(position => ({ position, feature, level: 3 }));
+}
+
+export function allowsPreparationContent(vehicle: Vehicle, content: PreparationContent, scheduled: boolean, location: boolean, report?: CabinReadings) {
+  const cabin = cabinCapabilities(vehicle);
   return Object.keys(content).length > 0 && (!content.syn_path || location) &&
+    (!vehicle.shared || Object.keys(content).every(key => key in preparationModules)) &&
     Object.entries(preparationModules).every(([key, id]) => {
       const value = content[key];
-      if (!value) return true;
-      if (key === 'seat_setting' && object(value) && value.isHeat === false) return permitsPreparationAction(vehicle, 370);
-      return permitsPreparationAction(vehicle, scheduled && id === 170 ? 171 : id);
+      if (!value || object(value) && value.enable === false) return true;
+      if (key === 'air_condition' && object(value) && value.temperature != null && value.windlevel != null &&
+          !validClimate(vehicle, Number(value.temperature), Number(value.windlevel))) return false;
+      if (key === 'air_condition' && object(value) && (value.wshld === '2' || value.wshld === '1' && value.operate === 'manual')) {
+        const preset = value.wshld === '2' ? 'def' : value.mode === 'cold' ? 'cool' : value.mode === 'hot' ? 'heat' : 'vent';
+        if (!availableClimatePresets(vehicle).some(([, , settings]) => settings.mode === preset)) return false;
+      }
+      if (key === 'seat_setting') {
+        if (!object(value)) return false;
+        const targets = preparationSeatTargets(value);
+        if (!targets) return false;
+        if (!targets.length) return cabin.seat('driver', value.isHeat === false ? 'vent' : 'heat').writable;
+        return targets.every(({ position, feature }) => cabin.seat(position, feature).writable &&
+          (scheduled || seatInfo(position).row === 1 || !report || !seatFolded(report, position) && seatReading(report, position, feature) != null));
+      }
+      return cabin.action(scheduled && id === 170 ? 171 : id);
     });
 }
 
@@ -63,14 +76,26 @@ export function preparationContent(preset: PreparationPreset, vehicle: Vehicle):
       content.air_condition = { ...state as object, enable: true, windlevel: String(settings.fan) };
     } else {
       if (!Number.isInteger(preset.temperature) || preset.temperature < 16 || preset.temperature > 32 ||
-          !Number.isInteger(preset.fan) || preset.fan < 1 || preset.fan > 7) throw new RemoteCommandError('请选择有效的空调温度与风量。');
-      const modern = vehicle.abilities?.includes('12');
-      content.air_condition = { enable: true, operate: 'manual', mode: modern || vehicle.carType === 'T03' ? 'nohotcold' : '',
-        temperature: String(preset.temperature), windlevel: String(preset.fan), circle: 'out' };
+          !Number.isInteger(preset.fan) || preset.fan < 1 || preset.fan > 9) throw new RemoteCommandError('请选择有效的空调温度与风量。');
+      const control = climateFanControl(vehicle);
+      const auto = control === 'auto';
+      const manual = control === 'manual' && manualClimateModes.find(([key]) => key === preset.manualMode);
+      const mode = manual ? climateModes[manual[0]] : auto || vehicle.carType === 'T03' ? 'nohotcold' : '';
+      content.air_condition = { enable: true, operate: auto ? 'auto' : 'manual', mode,
+        temperature: String(preset.temperature), windlevel: String(auto ? climateFanLevel(vehicle, preset.fan) : preset.fan), circle: 'out' };
     }
   }
-  if (preset.seat !== 'none') content.seat_setting = { enable: true, isHeat: preset.seat === 'heat', left_front: preset.seat === 'heat' ? '3' : '13',
-    right_front: '0', left_rear: '0', right_rear: '0', left_third: '0', right_third: '0' };
+  const targets = presetSeats(preset);
+  if (targets.length) {
+    const fields = Object.fromEntries(seats.map(s => [s.preset, '0']));
+    for (const { position, feature, level } of targets) {
+      const seat = seatInfo(position);
+      if (!seat || !['heat', 'vent'].includes(feature) || !seat[feature] || fields[seat.preset] !== '0' ||
+          !Number.isInteger(level) || level < 1 || level > 3) throw new RemoteCommandError('请选择有效的座椅功能和档位。');
+      fields[seat.preset] = String((feature === 'vent' ? 10 : 0) + level);
+    }
+    content.seat_setting = { enable: true, isHeat: preparationHeatSummary(targets), ...fields };
+  }
   if (preset.steering) content.steeringWheelHeatCtrl = { enable: true, value: '2' };
   if (preset.mirrors) content.rearMirrorHeating = { enable: true, value: '2' };
   return content;
@@ -101,6 +126,32 @@ function sameRecord(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => sameRecord(item, b[i]));
   return object(a) && object(b) && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => sameRecord(a[key], b[key]));
+}
+
+// Only open a saved plan in the custom editor if its payload can round-trip without loss.
+export function editablePreparation(plan: PreparationPlan, vehicle: Vehicle): PreparationPreset | undefined {
+  const content = plan.datacontent;
+  const air = object(content.air_condition) ? content.air_condition : undefined;
+  const nav = object(content.syn_path) ? content.syn_path : undefined;
+  const targets = content.seat_setting ? preparationSeatTargets(content.seat_setting) : [];
+  if (!targets) return;
+  const dest = nav && typeof nav.addressname === 'string' && typeof nav.address === 'string'
+    ? { name: nav.addressname, address: nav.address, poiId: String(nav.addresskey ?? ''), lat: Number(nav.latitude), lon: Number(nav.longitude) } : null;
+  const preset = air && availableClimatePresets(vehicle).find(([, , settings]) => {
+    const { state } = encodeRemote({ kind: 'climate', on: true, preset: true, ...settings });
+    return sameRecord(air, { ...state as object, enable: true, windlevel: String(settings.fan) });
+  });
+  const manual = !preset && air?.operate === 'manual' ? manualClimateModes.find(([key]) => climateModes[key] === air.mode) : undefined;
+  const draft: PreparationPreset = { id: 'custom', name: plan.name || '自定义备车', destination: dest,
+    climate: !!air, climatePreset: preset?.[2].mode, manualMode: manual?.[0],
+    temperature: Number(air?.temperature ?? 24), fan: Number(air?.windlevel ?? climateFanLevel(vehicle)),
+    seatSettings: targets,
+    steering: !!content.steeringWheelHeatCtrl, mirrors: !!content.rearMirrorHeating };
+  try {
+    if (sameRecord(preparationContent(draft, vehicle), content)) return draft;
+  } catch (error) {
+    if (!(error instanceof RemoteCommandError)) throw error;
+  }
 }
 export function planExpired(plan: PreparationPlan, now = Date.now()) {
   return !plan.days?.length && Date.parse(plan.start_time.replace(' ', 'T')) <= now;

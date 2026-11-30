@@ -1,5 +1,6 @@
 import { Picker } from '../../ui/Picker';
 import { supportsManualTrips } from '../../platform/iosTrip';
+import { harmonyPhoneRecordingIssue } from '../../platform/recorder';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -227,6 +228,11 @@ function CheckPill({ positive, labels }: { positive: boolean | null | undefined;
 }
 
 export function BackgroundGuide() {
+  const { phoneRecordingAvailable } = useModelContext();
+  if (!phoneRecordingAvailable) return <><AppBar title="后台记录设置" back="/records-source" /><div className="page no-nav">
+    <Hint>{harmonyPhoneRecordingIssue}</Hint>
+    <Link className="btn secondary" to="/ha">连接 Home Assistant</Link>
+  </div></>;
   return Capacitor.getPlatform() === 'ios' ? <IOSBackgroundGuide /> : <BackgroundRecorderGuide />;
 }
 
@@ -274,7 +280,8 @@ function BackgroundRecorderGuide() {
             <p>打开手机的最近任务，长按 LeapMore 卡片或点卡片菜单。若有「锁定」或「保持打开」，请选中它，减少一键清理打断后台记录的情况。</p></div>
         </div>
         <Row icon="refresh" title="后台轮询服务" right={<CheckPill positive={running} labels={['运行中', '未运行']} />}
-          sub={m.background.lastPollAt ? '最近后台查询成功 ' + stamp(m.background.lastPollAt) : undefined} />
+          sub={m.background.lastPollAt ? '最近原生查询成功 ' + stamp(m.background.lastPollAt) : undefined} />
+        {status?.recordingType && <Row icon="info" title="前台服务类型" right={status.recordingType} />}
         <Row icon="clock" title="最近本机车况采样" right={stamp(m.cloudRecords.frames.at(-1)?.at)} />
         {m.cloudRecords.issue && <Hint kind="warn">{m.cloudRecords.issue}</Hint>}
         <Row icon="bell" title="记录通知" onClick={() => void open('notifications')}
@@ -289,6 +296,16 @@ function BackgroundRecorderGuide() {
         </button>
         {check.isError && <Hint kind="warn">无法读取系统状态。可打开对应设置手动核对。</Hint>}
       </Section>
+      {status?.recordingType === 'specialUse' && <Section title="持续记录">
+        <p>划掉最近任务后，手机会继续记录。点常驻通知中的「停止后台记录」可随时结束。系统清理应用或网络中断时，采样可能出现缺口。</p>
+      </Section>}
+      {status && status.sdk >= 35 && status.recordingType === 'dataSync' && <Section title="后台记录时限">
+        <p>Android 15 及以上允许 LeapMore 在 24 小时内累计运行后台数据同步服务 6 小时。停车时，只要服务还在运行，也会计时。打开 App 回到前台后，系统会重置这项额度。</p>
+        <p>达到上限时，手机会暂停采样并发送「打开并继续记录」通知。点通知或直接打开 LeapMore，都会按当前车辆和记录设置自动续录。暂停期间的车况可能漏记。</p>
+        <Row icon="bell" title="到时提醒" onClick={() => void open('timeout-notifications')}
+          sub="主动停止记录时不会提醒。关闭通知后，可自行打开 App 续录。"
+          right={<CheckPill positive={status?.timeoutNotifications} labels={['已允许', '已关闭']} />} />
+      </Section>}
       <Section title="应用自启动">
         <Picker className="setting-select" aria-label="手机品牌" value={brand} onValue={v => setBrand(v as BackgroundBrand | 'auto')}>
           <option value="auto">{status ? `自动识别 · ${backgroundBrands[detected].label}` : '自动识别'}</option>
@@ -297,7 +314,6 @@ function BackgroundRecorderGuide() {
         <p className="small muted">厂商的自启动开关需手动核对。{guide.path}</p>
         <button type="button" className="btn secondary sm" onClick={() => void open('app')}>打开应用设置</button>
       </Section>
-      {status && status.sdk >= 35 && <Hint>Android 15 及以上对后台数据同步服务设有时限。到达时限后，可回到 App 重新开启。</Hint>}
     </>}
     {!supported && <Hint>此平台在应用前台时采集车况。需要持续记录时，可使用 HA 同步。</Hint>}
     {m.mode !== 'cloud' ? <Link className="btn accent" to="/login">登录零跑账号</Link> :
@@ -322,7 +338,7 @@ function DemoSettings({ close }: { close: () => void }) {
         <option value="normal">正常</option><option value="expired">会话失效</option><option value="empty">无授权车辆</option></Picker></label>
       <label className="mapping-row"><span>能源类型</span><Picker aria-label="能源类型" value={m.debug.powertrain} onValue={v => { const powertrain = v as typeof m.debug.powertrain; m.setDebug(s => ({ ...s, powertrain })); }}>
         <option value="bev">纯电</option><option value="reev">增程</option></Picker></label>
-      <label className="mapping-row"><span>充电状态</span><Picker aria-label="充电情景" value={m.debug.charging} onValue={v => { const charging = v as typeof m.debug.charging; m.setDebug(s => ({ ...s, charging })); }}>
+      <label className="mapping-row"><span>充电状态</span><Picker aria-label="充电情景" value={m.debug.charging} onValue={v => { const charging = v as typeof m.debug.charging; m.setDebug(s => ({ ...s, charging, chargeStopped: false, chargeUnlocked: false })); }}>
         <option value="unplugged">未插枪</option><option value="plugged">已插枪</option><option value="charging">充电中</option><option value="done">充电完成</option></Picker></label>
       <div className="mapping-row"><span>行驶状态</span><div className="demo-driving"><span>{m.debug.driving ? '行驶中' : '已驻车'}</span>
         <Switch label="模拟行驶" checked={m.debug.driving} action={() => m.setDebug(s => ({ ...s, driving: !s.driving }))} /></div></div>

@@ -29,6 +29,16 @@ if (platform === 'android') {
   cpSync('native/android', main + '/java/com/leapmore/app', {
     recursive: true, filter: source => !source.includes('/res') && !source.endsWith('.xml'),
   });
+  const t03 = JSON.parse(readFileSync('src/data/cloud/t03-signals.json', 'utf8'));
+  const columns = {
+    names: Object.values(t03.aliases).flat(),
+    telemetry: [...Object.keys(t03.aliases), ...t03.additional],
+    switches: [...t03.boolean, ...t03.boolean.flatMap(key => t03.aliases[key] ?? [])],
+  };
+  writeFileSync(main + '/java/com/leapmore/app/T03Signals.java',
+    'package com.leapmore.app;\n// Generated from t03-signals.json by native.mjs.\nfinal class T03Signals {\n' +
+    Object.entries(columns).map(([name, keys]) => '    static final String ' + name + ' = ' + JSON.stringify(keys.join(' ')) + ';\n').join('') + '}\n');
+  cpSync('native/android-test', 'android/app/src/androidTest/java/com/leapmore/app', { recursive: true });
   cpSync('native/android/res', main + '/res', { recursive: true });
   js('scripts/widget-assets.mjs', 'android');
   if (existsSync('../icons/android')) cpSync('../icons/android', main + '/res', { recursive: true });
@@ -51,13 +61,16 @@ if (platform === 'android') {
       xml = xml.replace('</manifest>', '    <uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <uses-permission android:name="android.permission.USE_FINGERPRINT" android:maxSdkVersion="29" />\n</manifest>');
     }
     xml = xml.replace(/^[ \t]*<uses-permission android:name="android\.permission\.(ACCESS_COARSE_LOCATION|ACCESS_FINE_LOCATION|FOREGROUND_SERVICE_LOCATION)"\s*\/>\s*?\n/gm, '');
-    for (const permission of ['ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK']) {
+    for (const permission of ['ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'FOREGROUND_SERVICE_SPECIAL_USE', 'POST_NOTIFICATIONS', 'WAKE_LOCK']) {
       if (!xml.includes('android.permission.' + permission + '"')) {
         xml = xml.replace('</manifest>', '    <uses-permission android:name="android.permission.' + permission + '" />\n</manifest>');
       }
     }
-    const service = '<service android:name=".LeapRecordingService" android:exported="false" android:foregroundServiceType="dataSync" android:stopWithTask="true" />';
-    if (xml.includes('LeapRecordingService')) xml = xml.replace(/<service android:name="\.LeapRecordingService"[^>]*\/>/, service);
+    const service = `<service android:name=".LeapRecordingService" android:exported="false" android:foregroundServiceType="dataSync|specialUse" android:stopWithTask="false">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled continuous vehicle trip recording using cloud-reported telemetry and a local trip journal, with an ongoing notification and stop action." />
+        </service>`;
+    if (xml.includes('android:name=".LeapRecordingService"')) xml = xml.replace(/<service android:name="\.LeapRecordingService"[^>]*?(?:\/>|>[\s\S]*?<\/service>)/, service);
     else xml = xml.replace('</application>', '    ' + service + '\n    </application>');
     if (!xml.includes('android:networkSecurityConfig')) xml = xml.replace('<application', '<application android:networkSecurityConfig="@xml/leap_network" android:allowBackup="false"')
       .replace(/\s+android:allowBackup="true"/, '');

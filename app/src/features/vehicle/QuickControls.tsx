@@ -10,6 +10,9 @@ import { Capacitor } from '@capacitor/core';
 import { applyRecordingShortcut, supportsManualTrips, usePendingRecordingShortcut } from '../../platform/iosTrip';
 import { loadPreparationPresets, presetSummary } from './PreparationPresets';
 import { useVehicleControls } from './controls';
+import { cabinCapabilities } from '../../data/cabin';
+import { windowCommandId } from '../../data/cloud/windowControl';
+import type { Vehicle } from '../../data/types';
 
 import { quickClimatePreset } from '../../data/cloud/climatePresets';
 
@@ -27,6 +30,7 @@ const groups = [
 const slotNames = Object.keys(slots) as Slot[];
 const validSlot = (key: string | null): key is Slot => !!key && Object.hasOwn(slots, key);
 const prepareSlot = (slot: Slot) => slot === 'prepare' || slot === 'prepare-2';
+const supportsSlot = (slot: Slot, car: Vehicle) => !slot.startsWith('window-') || cabinCapabilities(car).action(windowCommandId);
 type Bindings = Partial<Record<Slot, string>>;
 const bindingKey = 'quick-control-bindings';
 const changed = 'quick-controls-changed';
@@ -61,6 +65,7 @@ export function PublishQuickControls() {
   ]);
   const tiles = Object.fromEntries(slotNames.flatMap(slot => {
     const target = targets.find(t => t.id === bindings[slot] && t.preset === prepareSlot(slot));
+    if (slot.startsWith('window-') && !cars.some(car => car.id === target?.id && supportsSlot(slot, car.car))) return [];
     return target ? [[slot, target]] : [];
   }));
   const payload = JSON.stringify({ targets, tiles });
@@ -95,6 +100,7 @@ export function QuickControlSettings() {
   const [bindings, setBindings] = useState(() => readSetting<Bindings>(bindingKey, {}));
   const [notice, setNotice] = useState('');
   const ios = Capacitor.getPlatform() === 'ios';
+  const availableCars = validSlot(editing) ? cars.filter(car => supportsSlot(editing, car.car)) : cars;
   function bind(slot: Slot, id: string) {
     const next = { ...readSetting<Bindings>(bindingKey, {}), [slot]: id };
     saveSetting(bindingKey, next);
@@ -105,7 +111,8 @@ export function QuickControlSettings() {
     {ios && <Section><Row icon="spark" title="打开快捷指令" sub="iOS 16 起，添加动作时搜索 LeapMore，选择车辆或备车预设。"
       onClick={() => { void widgetBridge.openShortcuts().catch(() => setNotice('请先安装 Apple 的「快捷指令」App。')); }} /></Section>}
     {groups.map(group => <Section key={group.title} title={group.title}>{group.slots.filter(slot => !ios || slot !== 'prepare-2').map(slot => {
-      const car = cars.find(car => prepareSlot(slot) ? car.presets.some(p => p.id === bindings[slot]) : car.id === bindings[slot]);
+      const car = cars.find(car => supportsSlot(slot, car.car) &&
+        (prepareSlot(slot) ? car.presets.some(p => p.id === bindings[slot]) : car.id === bindings[slot]));
       const preset = car?.presets.find(p => p.id === bindings[slot]);
       return <Row key={slot} title={slots[slot]} sub={ios ? undefined : car ? [car.title, preset?.title].filter(Boolean).join(' · ') : '选择绑定车辆'}
         icon={prepareSlot(slot) ? 'spark' : slot === 'find' ? 'carHorn' : slot === 'lock-only' ? 'doorLock' : slot.startsWith('window-') ? 'sideWindowOpen' : quickClimatePreset(slot)?.[1] ?? 'climateFan'}
@@ -115,12 +122,12 @@ export function QuickControlSettings() {
     <p className="tiny muted">{ios ? '快捷指令和控制中心使用绑定车辆的控车设置。' : '磁贴按绑定车辆的控车设置执行。'}选择「发送前不确认」并保存操作密码后，点击即发送。</p>
     {notice && <p role="status">{notice}</p>}
     {!ios && validSlot(editing) && <Sheet title={slots[editing]} close={() => setParams({}, { replace: true })} showClose>
-      {cars.length === 0 && <p>请先登录并添加车辆。</p>}
-      {cars.map(car => prepareSlot(editing) ? <Section key={car.id} title={car.title}>
+      {availableCars.length === 0 && <p>{cars.length ? '当前车辆没有车窗控制权限。' : '请先登录并添加车辆。'}</p>}
+      {availableCars.map(car => prepareSlot(editing) ? <Section key={car.id} title={car.title}>
         {car.presets.length === 0 && <p>请先为这辆车创建备车预设。</p>}
         {car.presets.map(p => <Row key={p.id} icon="spark" title={p.title} right={bindings[editing] === p.id ? '已绑定' : undefined} onClick={() => bind(editing, p.id)} />)}
       </Section> : <Row key={car.id} icon="car" title={car.title} right={bindings[editing] === car.id ? '已绑定' : undefined} onClick={() => bind(editing, car.id)} />)}
-      {bindings[editing] && <button className="btn secondary" onClick={async () => {
+      {(editing.startsWith('window-') ? availableCars.some(car => car.id === bindings[editing]) : bindings[editing]) && <button className="btn secondary" onClick={async () => {
         try { setNotice(await widgetBridge.addTile(editing)); } catch { setNotice('可在系统快捷设置的编辑面板添加磁贴。'); }
         setParams({}, { replace: true });
       }}>添加到快捷设置</button>}
@@ -167,10 +174,10 @@ export function QuickAction() {
     if (blocked) { finish(blocked[0]); return; }
     if (kind === 'prepare' && preset) {
       const content = preparationContent(preset, car.car);
-      if (!permitsCommand(car.car, 360) || !allowsPreparationContent(car.car, content, false, m.canSee('location'))) {
+      if (!permitsCommand(car.car, 360) || !allowsPreparationContent(m.vehicle ?? car.car, content, false, m.canSee('location'), m.cabinReport)) {
         finish('这辆车不支持所选备车预设。'); return;
       }
-      void c.ask({ kind, title: '立即备车', icon: 'spark', description: preset.name + ' · ' + presetSummary(preset),
+      void c.ask({ kind, title: '立即备车', icon: 'spark', description: preset.name + ' · ' + presetSummary(preset, car.car),
         remote: { kind, content }, apply: () => c.applyPreparation(preset) });
     } else if (slot === 'lock-only') {
       if (recent && (m.simulated ? c.locked : report.data?.locked) === true) { finish('车辆已上锁'); return; }

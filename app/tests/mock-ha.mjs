@@ -121,9 +121,12 @@ const server = createServer(async (req, res) => {
   if (!bearer.has((req.headers.authorization ?? '').replace(/^Bearer /, ''))) { json({ message: 'intentionally redacted upstream detail' }, 401); return; }
   if (url.pathname === '/api/states') {
     const current = groups.map(g => g.at(-1));
-    if (fail === 'active-ledger') {
-      current[current.findIndex(e => e.entity_id === 'sensor.fixture_vehicle_state')] = entry('sensor.fixture_vehicle_state', 'driving', 0, { speed: 47 });
-      current[current.findIndex(e => e.entity_id === 'sensor.car_odometer')] = entry('sensor.car_odometer', 12314.5);
+    if (fail === 'active-ledger' || fail === 'moving-ledger') {
+      const moving = fail === 'moving-ledger';
+      current[current.findIndex(e => e.entity_id === 'device_tracker.car_gps')] = entry('device_tracker.car_gps', 'away', moving ? -1 : 0,
+        { latitude: moving ? 31.257 : 31.248, longitude: moving ? 121.614 : 121.608 });
+      current[current.findIndex(e => e.entity_id === 'sensor.fixture_vehicle_state')] = entry('sensor.fixture_vehicle_state', 'driving', moving ? -1 : 0, { speed: moving ? 51 : 47 });
+      current[current.findIndex(e => e.entity_id === 'sensor.car_odometer')] = entry('sensor.car_odometer', moving ? 12315.5 : 12314.5, moving ? -1 : 0);
     }
     json([...current, ...(fail === 'multi' ? [secondSoc] : [])]); return;
   }
@@ -182,9 +185,13 @@ wss.on('connection', socket => {
       const vin = msg.vin;
       if (msg.type === 'leapmotor/trips/list') {
         totals.trips++;
-        const active = fail === 'active-ledger' ? { id: 'active-trip', started_at: (at - 5 * minute) / 1000, start_odo: 12310, distance_km: 0 } : null;
+        const active = ['active-ledger','moving-ledger'].includes(fail) ? { id: 'active-trip', started_at: (at - 5 * minute) / 1000,
+          start_odo: 12310, start_lat: 31.24, start_lon: 121.60, distance_km: 0, start_range_km: 208, start_range_basis: 'live' } : null;
         return ok({ vin, active, trips: tripDeleted || fail === 'empty-ledger' ? [] : [{ id: 'ledger-test', started_at: (at - 55 * minute) / 1000,
-          ended_at: (at - 44 * minute) / 1000, distance_km: 10, energy_kwh: 2.5, efficiency: 25, duration_min: 11, avg_speed_kmh: 35, point_count: 2 },
+          ended_at: (at - 44 * minute) / 1000, distance_km: 10, energy_kwh: 2.5, efficiency: 25, duration_min: 11, avg_speed_kmh: 35, point_count: 2,
+          start_range_km: 286, end_range_km: 266, start_range_basis: 'WLTC:total', end_range_basis: 'WLTC:total' },
+          ...(fail === 'finished-ledger' ? [{ id: 'active-trip', started_at: (at - 5 * minute) / 1000, ended_at: (at + minute) / 1000,
+            distance_km: 5.5, duration_min: 6, point_count: 3, start_range_km: 208, start_range_basis: 'live' }] : []),
           ...(overlapping ? [overlapping.trip] : [])] });
       }
       if (msg.type === 'leapmotor/trips/delete') {
@@ -194,8 +201,11 @@ wss.on('connection', socket => {
         tripDeleted = true;
         return ok({ vin, deleted });
       }
-      if (msg.type === 'leapmotor/trips/track' && (msg.trip_id === 'ledger-test' || (msg.trip_id === 'active-trip' && fail === 'active-ledger'))) {
-        const start = at - (msg.trip_id === 'active-trip' ? 5 : 55) * minute;
+      if (msg.type === 'leapmotor/trips/track' && msg.trip_id === 'active-trip' && fail === 'finished-ledger')
+        return ok({ vin, points: [[31.24, 121.60, 0, (at - 5 * minute) / 1000], [31.248, 121.608, 47, at / 1000],
+          [31.257, 121.614, 51, (at + minute) / 1000]] });
+      if (msg.type === 'leapmotor/trips/track' && msg.trip_id === 'ledger-test') {
+        const start = at - 55 * minute;
         const reply = () => ok({ vin, points: [[31.221, 121.53, 31, start / 1000, 62],
           [31.224, 121.534, 42, (start + minute) / 1000, 61], [31.228, 121.54, 68, (start + 2 * minute) / 1000, 60],
           [null, null, 52, (start + 3 * minute) / 1000, 59]] });

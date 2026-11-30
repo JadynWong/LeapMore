@@ -8,10 +8,12 @@ export interface AndroidBackgroundCheck {
   sdk: number;
   release: string;
   notifications: boolean;
+  timeoutNotifications: boolean;
   batteryUnrestricted: boolean;
   backgroundRestricted: boolean | null;
   powerSave: boolean;
   recording: boolean;
+  recordingType?: 'specialUse' | 'dataSync';
 }
 
 export const nativeSettings = registerPlugin<{

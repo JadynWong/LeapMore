@@ -1,3 +1,5 @@
+import { useQuery } from '@tanstack/react-query';
+import { marketFamily, modelYear } from '../../data/vehiclePicture';
 import { useEffect, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { Link } from 'react-router-dom';
@@ -31,6 +33,13 @@ export function AppearancePage({ active, show, setShow, visual, setPaused, model
   const qc = useQueryClient();
   useEffect(() => { if (active) setShow('settings'); }, [active, setShow]);
   const { mode, setMode, background, setBackground, quality, setQuality, wrap, setWrap, market, cloud, paint: shownPaint } = visual;
+  const cachedModel = new URLSearchParams(cloud.data?.params);
+  const knownYear = modelYear(m.vehicle?.year, cachedModel.get('year'));
+  const picking = active && show === 'settings' && mode === '2d' && visual.source === 'market';
+  const metadata = useQuery({ queryKey: visual.manifestKey,
+    enabled: picking && !market && !!m.client && !!m.vehicle?.vin && !m.expired && (!knownYear || !m.vehicle.carType && !cachedModel.get('car')),
+    staleTime: 600_000, retry: false, queryFn: () => m.client!.getPictureManifest(m.vehicleId) });
+  const family = marketFamily(m.vehicle?.carType || cachedModel.get('car') || metadata.data?.carType, m.vehicle?.model);
   const [color, setColor] = useState({ h: 258, s: .64, v: 1 });
   const [status, setStatus] = useState('');
   const rendering = modelStatus === 'full';
@@ -44,7 +53,7 @@ export function AppearancePage({ active, show, setShow, visual, setPaused, model
     } catch { setStatus('未找到已下载的车模，或缓存无法清理。'); }
   }
   function setCustom(h: number, s: number, v: number) { setColor({ h, s, v }); m.setPaint(hsv(h, s, v), '自定义'); }
-  const viewName = !rendering && mode === '2d' ? market?.model ?? visual.modelName : visual.modelName;
+  const viewName = mode === '2d' && visual.picture?.[0] === 'market' ? market?.model ?? visual.modelName : visual.modelName;
   const paintList = visual.colors.length ? visual.colors.map(row => [row.name, row.hex] as const) : paints;
   const panelTitle = show === 'paint' ? '自定义车漆' : mode === '3d' ? '3D 设置' : '外观设置';
   const show3DSettings = mode === '3d' && !visual.autoPicture;
@@ -52,7 +61,7 @@ export function AppearancePage({ active, show, setShow, visual, setPaused, model
     full: '拖动旋转 · 双指缩放 · 双击复位',
     loading: visual.autoPicture ? '正在读取车辆外观图' : '正在加载 3D 车模',
     unavailable: visual.autoPicture ? '暂无可用外观图' : '当前无可用 3D 模型',
-    '2d': visual.autoPicture ? '云端本次提供 2D 外观' : '2D 商城外观',
+    '2d': visual.picture?.[0] === 'vin' ? 'VIN 原车图' : visual.picture?.[0] === 'market' ? '商城车型外观' : '2D 车辆外观',
   }[modelStatus];
   return <div className="stage3d appearance-layout" data-settings-open={!!show} data-wrap-editor={show === 'wrap' || undefined}>
     <div className="appearance-preview" ref={modelSlot} data-scene={mode === '3d' ? visual.scene : undefined}>
@@ -64,13 +73,13 @@ export function AppearancePage({ active, show, setShow, visual, setPaused, model
     </div>
     <div className="appearance-controls" key={show ?? 'closed'}>
     {!show && <div className="card"><div className="between"><div><b>{viewName} · {show3DSettings ? '3D' : '2D'} 车模</b>
-      <div className="tiny muted">{visual.autoPicture ? '官方车辆外观' : cloud.isError && mode === '3d' ? '暂未读到本车 3D 素材' : rendering ? '官方查看器' : status || market?.trim || '车辆外观'}</div></div>{rendering && <span className="pill green">{cloud.data ? '已缓存' : '本地样例'}</span>}</div>
+      <div className="tiny muted">{visual.autoPicture ? '官方车辆外观' : cloud.isError && mode === '3d' ? '暂未读到本车 3D 素材' : rendering ? '官方查看器' : status || (visual.picture?.[0] === 'market' ? market?.trim : '车辆外观')}</div></div>{rendering && <span className="pill green">{cloud.data ? '已缓存' : '本地样例'}</span>}</div>
       {!visual.autoPicture && <><div className="divider" /><div className="c3d-actions">
         {mode === '3d' ? <>
           <button className="c3d-chip" onClick={() => setShow('settings')}><i className="sw" style={{ background: shownPaint.hex }} />车漆 · {shownPaint.name}</button>
           <button className="c3d-chip" onClick={() => setShow('settings')}><Icon name="sun" size={14} />{backgrounds.find(b => b[0] === background)?.[1]}</button>
           <button className="c3d-chip" onClick={() => setShow('wrap')}><Icon name="shield" size={14} />{Object.keys(wrap).length ? '自定义车衣' : '原厂车衣'}</button>
-        </> : <button className="c3d-chip" onClick={() => setShow('settings')}><Icon name="palette" size={14} />{market?.color || '商城车漆'}</button>}
+        </> : <button className="c3d-chip" onClick={() => setShow('settings')}><Icon name="palette" size={14} />{visual.source === 'auto' ? '自动获取' : market?.color || '商城选图'}</button>}
       </div></>}</div>}
     {show === 'wrap' && <WrapEditor key={m.vehicleId} vehicleId={m.vehicleId} visual={visual} ready={rendering}
       focusFace={focusFace} finish={() => setShow('settings')} />}
@@ -87,8 +96,11 @@ export function AppearancePage({ active, show, setShow, visual, setPaused, model
         aria-pressed={shownPaint.name === name} onClick={() => m.setPaint(hex, name)}><i style={{ background: hex }} /><span><Icon name="check" size={12} /></span></button>)}
         <button className="swatch swatch-custom" aria-label="自定义车漆" onClick={() => setShow('paint')}><i><Icon name="plus" size={17} /></i></button></div></div>}
       <div className="c3d-sec"><div className="c3d-sec-h">车模显示</div><Seg options={[[ '3d', '自动 / 3D'], ['2d', '仅 2D']]} current={mode} choose={next => { setPaused(false); setMode(next); }} label="车模显示" /></div>
-      {mode === '2d' && <MarketPicker key={m.vehicleId} selection={market} select={visual.setMarket} car={visual.modelName}
-        year={m.vehicle?.year} energy={m.current.powertrain === 'reev' ? '增程' : '纯电'} />}
+      {mode === '2d' && <div className="c3d-sec"><div className="c3d-sec-h">2D 图片来源</div>
+        <Seg options={[[ 'auto', '自动获取'], ['market', '商城选图']]} current={visual.source} choose={visual.setSource} label="2D 图片来源" />
+        <p className="tiny muted">{visual.source === 'auto' ? '按当前车辆 VIN 读取官方原车图。' : '商城仅提供部分年款和车漆，选定后用于首页展示。'}</p></div>}
+      {picking && <MarketPicker key={[m.profileScope, m.vehicleId, m.vehicle?.vin].join('/')} selection={market} select={visual.setMarket} car={family}
+        year={knownYear || metadata.data?.year} energy={m.current.powertrain === 'reev' ? '增程' : '纯电'} />}
       {show3DSettings && <>
       <div className="c3d-sec"><div className="c3d-sec-h">背景</div><Seg options={backgrounds} current={background} choose={setBackground} label="背景" /></div>
       <div className="c3d-sec"><div className="c3d-sec-h">车衣</div><div className="seg"><button onClick={() => setWrap(() => ({}))} className={!Object.keys(wrap).length ? 'on' : ''}>原厂车漆</button><button onClick={() => setShow('wrap')}>自定义车衣</button></div></div>

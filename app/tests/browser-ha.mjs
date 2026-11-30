@@ -98,6 +98,7 @@ try{
  assert.equal(await b.run('document.querySelector("dialog[open]")'),null);
  await mode('slow-track');
  await route('/trips/ha-trip-ledger-test'); await text(/2.5/);
+ assert.deepEqual(await b.run("[...document.querySelectorAll('.trip-metrics-row:first-child dd b')].map(el => el.textContent)"), ['286', '266', '50.0']);
  const placeholder = await b.run(`(() => {
    const placeholder = document.querySelector('.trip-map-placeholder');
    const root = document.documentElement, theme = root.dataset.theme;
@@ -268,6 +269,20 @@ try{
  await b.click('[aria-label="费用统计范围"] button:nth-child(3)');
  await text(/请登录零跑账号查看排名/); await wait(500);
  assert.doesNotMatch(await b.run("document.querySelector('[data-energy-card=rank]').innerText"),/超过 8%|18.5/);
+ await b.click('[aria-label="编辑"]');
+ await b.click('.card-edit-toolbar button');
+ await b.click('[aria-label="卡片类别"] button:nth-child(3)');
+ await b.click('[data-card-option=composition]');
+ await b.click('[aria-label="完成"]');
+ await text(/行驶能耗构成\s*4\.2/);
+ assert.deepEqual(await b.run("[...document.querySelectorAll('.composition-card .energy-reading-value')].map(el => el.textContent)"),
+   ['3.1 kWh','0.9 kWh','0.2 kWh']);
+ await b.click('[aria-label="能耗构成周期"] button:nth-child(3)');
+ const dayOfMonth = await b.run("new Date().getDate()");
+ if (dayOfMonth > 1) await text(new RegExp('已有 1 / ' + dayOfMonth + ' 天'));
+ await b.click('[aria-label="能耗构成周期"] button:first-child');
+ await text(/行驶能耗构成\s*4\.2/);
+ assert.equal(await b.run("document.querySelector('.composition-card input[type=date]')"),null);
  assert.equal(await b.run('document.querySelectorAll(".expense-plot rect").length'),2);
  await text(/耗电/); await text(/17.5/); assert.match(await b.run('document.querySelector("#energy-day-reading").textContent'),/\d|—/);
  await b.click('[aria-label="时间范围"] button:nth-child(2)');
@@ -305,16 +320,30 @@ try{
  await text(/正在记录行程/);
  assert.equal(await b.run('document.querySelector(".record-meta-status").textContent'), '正在记录行程');
  assert.match(await b.run('document.querySelector(".trip-info").textContent'), /4.5 km.*实时车速47 km\/h/);
- await text(/起点[\s\S]*测试地址/);
+ await text(/最新定位/);
  const latestPosition = () => b.run("document.querySelector('.trip-leg:last-child small')?.textContent");
  assert.match(await latestPosition(), /^\d+\.\d{5}, \d+\.\d{5}$/);
- assert.equal(await b.run('window.geocodes.length'), 1);
+ assert.equal(await b.run('window.geocodes.length'), 0);
  await route('/trips/ha-trip-ledger-test'); await text(/终点[\s\S]*测试地址/);
  assert.equal(await b.run('window.geocodes.length'), 2);
  await route('/trips/ha-trip-active-trip'); await text(/最新定位/);
+ assert.deepEqual(await b.run("[...document.querySelectorAll('.trip-metrics-row:first-child dd b')].map(el => el.textContent)"), ['208', '—', '—']);
  assert.match(await b.run('document.querySelector(".trip-info").textContent'), /4.5 km.*实时车速47 km\/h/);
  assert.match(await latestPosition(), /^\d+\.\d{5}, \d+\.\d{5}$/);
  assert.equal(await b.run('window.geocodes.length'), 2);
+ const beforeMove = await latestPosition();
+ const pointsBefore = await b.run('document.querySelector(".trip-metrics .tm:last-child dd").textContent');
+ await mode('moving-ledger');
+ // The same detail stays mounted through the regular foreground polls.
+ await text(/5\.5\s*km[\s\S]*实时车速\s*51\s*km\/h/, 40000);
+ assert.notEqual(await latestPosition(), beforeMove);
+ assert.notEqual(await b.run('document.querySelector(".trip-metrics .tm:last-child dd").textContent'), pointsBefore);
+ assert.equal(await b.run('window.geocodes.length'), 2);
+ await mode('finished-ledger');
+ await text(/终点[\s\S]*测试地址/, 40000);
+ assert.deepEqual(await b.run("[...document.querySelectorAll('.trip-metrics-row:first-child dd b')].map(el => el.textContent)"), ['208', '—', '—']);
+ assert.equal(await b.run('window.geocodes.length'), 4);
+ assert.ok(await b.run('document.querySelector(".amap-route [aria-label=终点]") !== null'));
  await b.run(`(async () => { await (await import('/src/platform/secure.ts')).secureRemove('amap-key'); window.dispatchEvent(new Event('leapmore-amap-key-changed')); })()`);
  await route('/records');
  await b.click('.record-range-toggle');

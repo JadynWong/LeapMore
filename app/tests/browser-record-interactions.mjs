@@ -95,8 +95,61 @@ try {
   assert.ok(!(await order()).includes('cost'));
   await b.click('[aria-label="编辑"]');
   await b.run(`[...document.querySelectorAll('.energy-page button')].find(b=>b.textContent==='+ 添加卡片').click()`);
-  await b.run(`[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='充电费用估算').click()`);
+  const groupTab = index => b.click('[aria-label="卡片类别"] button:nth-child(' + index + ')');
+  await groupTab(3);
+  await b.click('[data-card-option=cost]');
   assert.equal((await order()).at(-1), 'cost');
+  const addedMetrics = ['dayKm','dayKwh','weekRangeAchievement','monthKmSmall','monthKwh','sinceChargeKm','sinceChargeKwh','dayKmWide','dayKwhWide','weekKmWide','weekKwhWide','monthKwhWide'];
+  await b.click('.card-edit-toolbar button');
+  assert.deepEqual(await b.run("[...document.querySelectorAll('[aria-label=卡片类别] button')].map(e => e.textContent)"),
+    ['小号 1×1','横向 1×3','图表与明细']);
+  await groupTab(2);
+  assert.deepEqual(await b.run("[...document.querySelectorAll('[data-card-option]')].map(e => e.dataset.cardOption)"),
+    ['dayKmWide','dayKwhWide','weekKmWide','weekKwhWide','monthKm','monthKwhWide']);
+  assert.equal(await b.run("document.querySelector('[data-card-option=monthKm]').disabled"), true);
+  for (const key of [...addedMetrics, 'composition']) {
+    await groupTab(key === 'composition' ? 3 : key.endsWith('Wide') ? 2 : 1);
+    await b.click('[data-card-option=' + key + ']');
+    assert.equal((await order()).at(-1), key);
+    if (key !== 'composition') await b.click('.card-edit-toolbar button');
+  }
+  await b.click('[aria-label="完成"]');
+  await b.reload();
+  await route('/energy');
+  const card = '[data-energy-card=composition]';
+  assert.equal(await b.run(`document.querySelector('${card} input[type=date]')`), null);
+  const reading = key => b.run(`parseFloat(document.querySelector('[data-energy-card="${key}"] strong').textContent)`);
+  for (const [key, unit] of [['sinceChargeKm', 'km'], ['sinceChargeKwh', 'kWh']]) {
+    assert.ok(await b.run(`document.querySelector('[data-energy-card="${key}"]').classList.contains('compact-metric')
+      && document.querySelector('[data-energy-card="${key}"] .energy-unit').textContent.includes('${unit}')`));
+    assert.ok(await b.run(`(() => {
+      const card = document.querySelector('[data-energy-card="${key}"]');
+      return card.querySelector('strong').textContent !== '—' || !card.querySelector('.energy-unit span');
+    })()`));
+  }
+  assert.ok(await b.run(`(() => {
+    const el = document.querySelector('[data-energy-card=weekRangeAchievement]');
+    return el.classList.contains('compact-metric') && /本周续航达成率/.test(el.textContent) &&
+      (/段行程/.test(el.textContent) ? Number.isFinite(parseFloat(el.querySelector('strong').textContent)) : /暂无可比行程/.test(el.textContent));
+  })()`));
+  for (const [small, wide] of [['dayKm','dayKmWide'],['dayKwh','dayKwhWide'],['weekKm','weekKmWide'],['monthKmSmall','monthKm'],['monthKwh','monthKwhWide']]) {
+    assert.equal(await reading(small), await reading(wide));
+    assert.ok(await b.run(`document.querySelector('[data-energy-card="${small}"]').classList.contains('compact-metric')
+      && !document.querySelector('[data-energy-card="${wide}"]').classList.contains('compact-metric')`));
+  }
+  for (const [index, wide] of ['dayKwhWide','weekKwhWide','monthKwhWide'].entries()) {
+    await b.click(card + ' [aria-label=能耗构成周期] button:nth-child(' + (index + 1) + ')');
+    assert.equal(await b.run(`parseFloat(document.querySelector('${card} h3 + .composition-total').textContent)`), await reading(wide));
+  }
+  const monthReading = await reading('monthKwhWide');
+  await b.click('[aria-label="时间范围"] button:nth-child(2)');
+  assert.equal(await reading('monthKwhWide'), monthReading);
+  assert.ok(await b.run("document.querySelector('[data-energy-card=monthKwhWide] svg rect') !== null"));
+  await b.click('[aria-label="编辑"]');
+  await b.click('[aria-label="删除行驶能耗构成"]');
+  assert.ok((await order()).includes('breakdown'));
+  assert.ok(!(await order()).includes('composition'));
+  for (const key of addedMetrics) await b.click('[data-energy-card=' + key + '] .card-del');
   await b.click('[aria-label="完成"]');
   await b.click('[aria-label="时间范围"] button:nth-child(2)');
   await b.click('[aria-label="图表类型"] button:nth-child(2)');
@@ -125,10 +178,12 @@ try {
   })()`));
   await route('/climate');
   assert.ok(await b.run(`(() => {
-    const target = getComputedStyle(document.querySelector('.climate-target'));
-    const cabin = getComputedStyle(document.querySelector('.climate-status b'));
-    return target.color === getComputedStyle(document.querySelector('.climate-stepper .muted')).color &&
-      cabin.color !== target.color && parseFloat(cabin.fontSize) > parseFloat(target.fontSize);
+    const target = document.querySelector('.climate-target');
+    const inside = document.querySelector('.climate-inside');
+    const slider = document.querySelector('.climate-slider input');
+    return parseFloat(getComputedStyle(target).fontSize) < parseFloat(getComputedStyle(inside).fontSize) &&
+      inside.getBoundingClientRect().bottom < target.getBoundingClientRect().top && slider.step === '0.5' &&
+      !document.querySelector('.climate-deck details');
   })()`));
   await route('/records');
   assert.equal(await b.run("document.querySelector('[aria-label=行程显示]').title"),'缩略图');
@@ -138,6 +193,7 @@ try {
   };
   assert.equal(await b.run("document.querySelector('.records-actions .record-range-toggle').getAttribute('aria-expanded')"),'false');
   await b.click('#record-tab-1');
+  for (let i = 0; i < 40 && !await b.run("document.querySelector('#record-tab-1')?.getAttribute('aria-selected') === 'true'"); i++) await wait(50);
   assert.ok(await b.run(`(() => {
     const charge = document.querySelector('#record-tab-1'), trip = document.querySelector('#record-tab-0');
     return charge.getAttribute('aria-selected') === 'true' && parseFloat(getComputedStyle(charge).fontSize) > parseFloat(getComputedStyle(trip).fontSize) &&
@@ -248,7 +304,10 @@ try {
     await wait(100);
     assert.ok(await b.run(`(() => {
       const links = [...document.querySelectorAll('.record-day a[href*="/charges/"]')];
-      return links.length > 0 && links.length === parseInt(document.querySelector('.record-total').textContent) &&
+      const count = parseInt(document.querySelector('.record-total').textContent);
+      // Early on Monday the most recent demo charge can still belong to Sunday.
+      if (count === 0) return !links.length && !!document.querySelector('.record-period-empty');
+      return links.length === count &&
         links.every(link => link.checkVisibility()) && !document.querySelector('.record-month, .record-day summary');
     })()`));
   }

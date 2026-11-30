@@ -127,8 +127,9 @@ export function combineTrips(local: Trip[], remote: Trip[]) {
       route: equivalent.route.filter(p => p.at >= row.startedAt && p.at <= tripEnd(row)),
       speeds: equivalent.speeds.filter(p => p.at >= row.startedAt && p.at <= tripEnd(row)) };
     return sameBounds ? { ...base, distanceKm: row.distanceKm ?? sameBounds.distanceKm,
-      rangeStartKm: row.rangeStartKm ?? sameBounds.rangeStartKm, rangeEndKm: row.rangeEndKm ?? sameBounds.rangeEndKm,
-      rangeComparable: row.rangeComparable ?? sameBounds.rangeComparable, socStart: row.socStart ?? sameBounds.socStart,
+      ...(row.rangeStartKm == null && row.rangeEndKm == null && !row.reconstructed && !sameBounds.reconstructed && {
+        rangeStartKm: sameBounds.rangeStartKm, rangeEndKm: sameBounds.rangeEndKm, rangeComparable: sameBounds.rangeComparable === true }),
+      socStart: row.socStart ?? sameBounds.socStart,
       socEnd: row.socEnd ?? sameBounds.socEnd, batteryTemperatures: row.batteryTemperatures?.length ? row.batteryTemperatures :
         sameBounds.batteryTemperatures?.filter(sample => sample.at >= row.startedAt && sample.at <= row.endedAt!),
       socSamples: row.socSamples ?? sameBounds.socSamples?.filter(sample => sample.at >= row.startedAt && sample.at <= row.endedAt!) } : base;

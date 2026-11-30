@@ -117,16 +117,22 @@ public class LeapSettingsPlugin extends Plugin {
             NotificationManager notifications = getContext().getSystemService(NotificationManager.class);
             NotificationChannel channel = Build.VERSION.SDK_INT >= 26
                 ? notifications.getNotificationChannel(LeapRecordingService.CHANNEL) : null;
+            NotificationChannel reminder = Build.VERSION.SDK_INT >= 35
+                ? notifications.getNotificationChannel(LeapRecordingService.RESUME_CHANNEL) : null;
+            boolean notificationsEnabled = notifications.areNotificationsEnabled();
             PowerManager power = getContext().getSystemService(PowerManager.class);
             ActivityManager activity = getContext().getSystemService(ActivityManager.class);
             call.resolve(new JSObject()
                 .put("manufacturer", Build.MANUFACTURER).put("brand", Build.BRAND)
                 .put("sdk", Build.VERSION.SDK_INT).put("release", Build.VERSION.RELEASE)
-                .put("notifications", notifications.areNotificationsEnabled()
-                    && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE))
+                .put("notifications", notificationsEnabled && (Build.VERSION.SDK_INT < 26
+                    || channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE))
+                .put("timeoutNotifications", notificationsEnabled && (Build.VERSION.SDK_INT < 35
+                    || reminder == null || reminder.getImportance() != NotificationManager.IMPORTANCE_NONE))
                 .put("batteryUnrestricted", power.isIgnoringBatteryOptimizations(getContext().getPackageName()))
                 .put("backgroundRestricted", Build.VERSION.SDK_INT >= 28 ? activity.isBackgroundRestricted() : JSONObject.NULL)
-                .put("powerSave", power.isPowerSaveMode()).put("recording", LeapRecordingService.isRunning()));
+                .put("powerSave", power.isPowerSaveMode()).put("recording", LeapRecordingService.isRunning())
+                .put("recordingType", LeapRecordingService.runningType()));
         });
     }
 
@@ -185,9 +191,15 @@ public class LeapSettingsPlugin extends Plugin {
         String target = call.getString("target", "app");
         Intent app = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getContext().getPackageName()));
         Intent intent = app;
-        if ("notifications".equals(target)) {
+        if ("notifications".equals(target) || "timeout-notifications".equals(target)) {
             intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
             intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            NotificationManager manager = getContext().getSystemService(NotificationManager.class);
+            if ("timeout-notifications".equals(target) && Build.VERSION.SDK_INT >= 35
+                && manager.areNotificationsEnabled() && manager.getNotificationChannel(LeapRecordingService.RESUME_CHANNEL) != null) {
+                intent.setAction(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_CHANNEL_ID, LeapRecordingService.RESUME_CHANNEL);
+            }
         } else if ("battery".equals(target)) {
             intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
         }
