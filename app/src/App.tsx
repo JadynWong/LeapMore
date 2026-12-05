@@ -29,11 +29,10 @@ import { widgetBridge } from './platform/widgets';
 import type { WidgetControlRequest } from './platform/widgets';
 
 const tabs = [
-  ['/home', '车辆', 'navCar', 'car'], ['/records', '记录', 'route', 'list.bullet.rectangle'],
-  ['/energy', '统计', 'chart', 'chart.bar'], ['/mine', '我的', 'user', 'person'],
+  ['/home', '车辆', 'navCar'], ['/records', '记录', 'route'],
+  ['/energy', '统计', 'chart'], ['/mine', '我的', 'user'],
 ] as const;
 const tabLabels = tabs.map(([, label]) => label);
-const tabSymbols = tabs.map(([, , , symbol]) => symbol);
 const mineRoutes = ['/mine', '/mine/appearance', '/mine/experiments'];
 const watchSize = (callback: () => void) => {
   const list = matchMedia('(max-width: 340px)');
@@ -244,7 +243,7 @@ function Screen() {
       </div>
     </div>
     {main && <SlidingSelector nav glass={Capacitor.getPlatform() === 'ios'} concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
-      nativeSymbols={tabSymbols} dark={m.colorScheme === 'dark'} optionLabels={tabLabels} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
+      dark={m.colorScheme === 'dark'} optionLabels={tabLabels} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
     {toast && <div className="toast app-toast" role="status">{toast}</div>}
     {m.booted && expiredAccount && <SessionExpiredPrompt key={expiredAccount === 'ha' ? 'ha:' + m.ha.config?.url : 'cloud:' + m.profileScope} account={expiredAccount} />}
   </div>;

@@ -6,28 +6,59 @@ const name = 'LeapGlassNavigation';
 const bridge = registerPlugin<{
   update(options: { visible: false } | {
     visible: true; x: number; y: number; width: number; height: number; viewportWidth: number;
-    dark: boolean; labels: readonly string[]; symbols: readonly string[];
-    selection: number; highlighted: number; focused: number;
+    dark: boolean; iconMasks?: string[]; iconFrames: number[]; lensFrame: number[]; focusFrame?: number[];
+    highlighted: number; selected: number; moving: boolean; reduceMotion: boolean;
   }): Promise<void>;
 }>(name);
 
-export function useIosGlassNavigation(
-  navigation: RefObject<HTMLDivElement>, labels: readonly string[] | undefined,
-  symbols: readonly string[] | undefined, concealed: boolean, dark: boolean,
-) {
+const iconMasks = new Map<string, Promise<string>>();
+
+function iconMask(svg: SVGSVGElement) {
+  const key = svg.outerHTML;
+  const cached = iconMasks.get(key);
+  if (cached) return cached;
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute('color', '#000');
+  const mask = new Promise<string>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 96;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas unavailable');
+        context.drawImage(image, 0, 0, 96, 96);
+        resolve(canvas.toDataURL('image/png').split(',')[1]);
+      } catch (error) { reject(error); }
+    };
+    image.onerror = () => reject(new Error('Navigation icon could not be rendered'));
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
+  });
+  iconMasks.set(key, mask);
+  return mask;
+}
+
+export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, enabled: boolean, dark: boolean) {
   useLayoutEffect(() => {
     const bar = navigation.current;
     const indicator = bar?.querySelector('.tab-indicator');
     const screen = bar?.parentElement;
-    if (!bar || !indicator || !screen || !labels || !symbols || concealed
+    if (!bar || !indicator || !screen || !enabled
       || Capacitor.getPlatform() !== 'ios' || !Capacitor.isPluginAvailable(name)) return;
 
     const buttons = Array.from(bar.querySelectorAll('button'));
+    const icons = buttons.flatMap(button => {
+      const svg = button.querySelector('svg');
+      return svg ? [svg] : [];
+    });
+    if (icons.length !== 4) return;
     const viewport = window.visualViewport;
     const media = ['(prefers-reduced-transparency: reduce)', '(prefers-contrast: more)', '(forced-colors: active)'].map(query => matchMedia(query));
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0, revision = 0;
     let previous = '';
     let active = true, pending = false, visible = false, pageHidden = false;
+    let masks: string[] | undefined, masksSent = false;
     const hide = () => {
       if (!visible) return;
       visible = false;
@@ -38,37 +69,47 @@ export function useIosGlassNavigation(
     };
     const paint = () => {
       frame = 0;
-      if (!active) return;
+      if (!active || !masks) return;
       if (pageHidden || document.hidden || document.querySelector('dialog[open], ._dialog_overlay')
         || media.some(list => list.matches) || (viewport && viewport.scale !== 1)) {
         hide();
         return;
       }
       const rect = bar.getBoundingClientRect();
-      const lens = indicator.getBoundingClientRect();
-      const first = buttons[0]?.getBoundingClientRect();
       const height = viewport?.height ?? window.innerHeight;
       const top = rect.top - (viewport?.offsetTop ?? 0);
-      if (!first || first.width <= 0 || rect.width <= 0 || rect.height <= 0 || top >= height) {
+      if (rect.width <= 0 || rect.height <= 0 || top >= height) {
         hide();
         if (bar.getAnimations().length) schedule();
         return;
       }
       if (pending) return;
-      // Mirror the presented CSS position so a drag and its settling animation share one source of truth.
-      const selection = (lens.left - first.left) / first.width;
+      const relativeFrame = (element: Element) => {
+        const bounds = element.getBoundingClientRect();
+        return [bounds.left - rect.left, bounds.top - rect.top, bounds.width, bounds.height];
+      };
+      const focused = buttons.find(button => button.matches(':focus-visible'));
+      const selected = buttons.findIndex(button => button.getAttribute('aria-current') === 'page');
+      const lensFrame = relativeFrame(indicator);
+      const selectedFrame = buttons[selected] && relativeFrame(buttons[selected]);
       const options = {
         visible: true as const, x: rect.left - (viewport?.offsetLeft ?? 0), y: top,
         width: rect.width, height: rect.height, viewportWidth: viewport?.width ?? window.innerWidth,
-        selection, highlighted: Math.max(0, buttons.findIndex(button => button.dataset.highlighted === 'true')),
-        focused: buttons.findIndex(button => button.matches(':focus-visible')), dark, labels, symbols,
+        lensFrame, iconFrames: icons.flatMap(relativeFrame),
+        highlighted: Math.max(0, buttons.findIndex(button => button.dataset.highlighted === 'true')),
+        selected,
+        moving: bar.hasAttribute('data-dragging') || screen.classList.contains('tab-swipe-dragging')
+          || (!!selectedFrame && Math.abs(lensFrame[0] + lensFrame[2] / 2 - selectedFrame[0] - selectedFrame[2] / 2) > 1),
+        reduceMotion: reduceMotion.matches,
+        focusFrame: focused && relativeFrame(focused), dark,
       };
       const key = JSON.stringify(options);
       if (key !== previous) {
         previous = key;
         visible = pending = true;
         const version = revision;
-        void bridge.update(options).then(() => {
+        void bridge.update({ ...options, iconMasks: masksSent ? undefined : masks }).then(() => {
+          masksSent = true;
           if (active && version === revision) bar.setAttribute('data-native-glass', '');
         }).catch(error => {
           console.warn('无法显示 iOS 原生导航栏，保留网页样式', error);
@@ -89,7 +130,7 @@ export function useIosGlassNavigation(
     const pageShow = () => { pageHidden = false; schedule(); };
     const observer = new MutationObserver(schedule);
     observer.observe(screen, { attributes: true, attributeFilter: ['class', 'style'] });
-    observer.observe(bar, { subtree: true, attributes: true, attributeFilter: ['class', 'style', 'data-highlighted'] });
+    observer.observe(bar, { subtree: true, attributes: true, attributeFilter: ['class', 'style', 'data-dragging', 'data-highlighted', 'aria-current'] });
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     const resize = new ResizeObserver(schedule);
     resize.observe(bar);
@@ -102,7 +143,11 @@ export function useIosGlassNavigation(
     viewport?.addEventListener('resize', schedule);
     viewport?.addEventListener('scroll', schedule);
     media.forEach(list => list.addEventListener('change', schedule));
-    schedule();
+    reduceMotion.addEventListener('change', schedule);
+    void Promise.all(icons.map(iconMask)).then(result => {
+      masks = result;
+      schedule();
+    }).catch(error => console.warn('无法绘制 iOS 原生导航图标，保留网页样式', error));
     return () => {
       active = false;
       cancelAnimationFrame(frame);
@@ -117,7 +162,8 @@ export function useIosGlassNavigation(
       viewport?.removeEventListener('resize', schedule);
       viewport?.removeEventListener('scroll', schedule);
       media.forEach(list => list.removeEventListener('change', schedule));
+      reduceMotion.removeEventListener('change', schedule);
       hide();
     };
-  }, [navigation, labels, symbols, concealed, dark]);
+  }, [navigation, enabled, dark]);
 }

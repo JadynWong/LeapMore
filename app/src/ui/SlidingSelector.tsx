@@ -2,12 +2,12 @@ import { Fragment, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent, ReactNode } from 'react';
 import { useIosGlassNavigation } from './useIosGlassNavigation';
 
-export function SlidingSelector({ options, optionLabels, selected, change, label, nav, glass, concealed = false, nativeSymbols, dark = false }: {
+export function SlidingSelector({ options, optionLabels, selected, change, label, nav, glass, concealed = false, dark = false }: {
   options: ReactNode[]; optionLabels?: readonly string[]; selected: number; change: (index: number) => void; label: string; nav?: boolean; glass?: boolean; concealed?: boolean;
-  nativeSymbols?: readonly string[]; dark?: boolean;
+  dark?: boolean;
 }) {
   const rail = useRef<HTMLDivElement>(null);
-  useIosGlassNavigation(rail, optionLabels, nativeSymbols, concealed, dark);
+  useIosGlassNavigation(rail, !!nav && !!glass && !concealed, dark);
   const pointer = useRef<{ id: number; x: number; y: number; left: number; width: number; dragging: boolean } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const suppress = useRef(false);
