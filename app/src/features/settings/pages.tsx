@@ -51,7 +51,7 @@ function AppIconSettings() {
   </Section>;
 }
 
-export function Experiments({ glassPrototype }: { glassPrototype?: { enabled: boolean; toggle: () => void } }) {
+export function Experiments() {
   const { autoCheckIn, mode, expired } = useModelContext();
   const note = mode === 'ha' ? '登录零跑账号后可使用自动签到。' : expired ? '请重新登录零跑账号。'
     : !autoCheckIn.available ? '请在手机 App 中使用自动签到。' : mode === 'demo' ? '演示账号模拟每日签到。'
@@ -60,11 +60,6 @@ export function Experiments({ glassPrototype }: { glassPrototype?: { enabled: bo
     <div className="list-card"><Row list icon="calendar" title="自动签到" right={<Switch label="自动签到" checked={autoCheckIn.enabled}
       disabled={!autoCheckIn.enabled && (!autoCheckIn.available || expired)} action={autoCheckIn.toggle} />} /></div>
     <p className="tiny muted" role="status">{autoCheckIn.status ? (mode === 'demo' ? '演示 · ' : '') + autoCheckIn.status : note}</p>
-    {glassPrototype && <>
-      <div className="list-card"><Row list icon="spark" title="原生玻璃原型" right={<Switch label="原生玻璃原型"
-        checked={glassPrototype.enabled} action={glassPrototype.toggle} />} /></div>
-      <p className="tiny muted">开启后返回底部导航页面，在导航栏上方比较三种玻璃材质。下次启动会自动关闭。</p>
-    </>}
   </div></>;
 }
 

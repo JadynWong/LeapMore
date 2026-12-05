@@ -20,7 +20,6 @@ import { VehicleControl } from './features/vehicle/VehicleControl';
 import { ControlsProvider } from './features/vehicle/controls';
 import { useModelContext } from './features/context';
 import { SlidingSelector } from './ui/SlidingSelector';
-import { canPreviewIosGlass, IosGlassPrototype } from './ui/IosGlassPrototype';
 import { usePageScroll } from './ui/usePageScroll';
 import { useSwipeBack } from './ui/useSwipeBack';
 import { useTabSwipe } from './ui/useTabSwipe';
@@ -30,8 +29,11 @@ import { widgetBridge } from './platform/widgets';
 import type { WidgetControlRequest } from './platform/widgets';
 
 const tabs = [
-  ['/home', '车辆', 'navCar'], ['/records', '记录', 'route'], ['/energy', '统计', 'chart'], ['/mine', '我的', 'user'],
+  ['/home', '车辆', 'navCar', 'car'], ['/records', '记录', 'route', 'list.bullet.rectangle'],
+  ['/energy', '统计', 'chart', 'chart.bar'], ['/mine', '我的', 'user', 'person'],
 ] as const;
+const tabLabels = tabs.map(([, label]) => label);
+const tabSymbols = tabs.map(([, , , symbol]) => symbol);
 const mineRoutes = ['/mine', '/mine/appearance', '/mine/experiments'];
 const watchSize = (callback: () => void) => {
   const list = matchMedia('(max-width: 340px)');
@@ -136,7 +138,6 @@ function Screen() {
   const authRoutes = ['/welcome', '/login', '/subaccount', '/ha'];
   const publicRoutes = [...authRoutes, '/vehicle-access', '/states'];
   const main = m.booted && !m.expired && m.vehicle && tab >= 0;
-  const [glassPrototype, setGlassPrototype] = useState(false);
   const atAppearance = path === '/appearance';
   const diagnosticViewer = path === '/states' && new URLSearchParams(location.search).get('check') === '3d';
   const homeKey = m.booted && !m.expired && m.mode && m.vehicle ? JSON.stringify([m.mode, m.cloudKey, m.vehicle.id]) : '';
@@ -225,8 +226,7 @@ function Screen() {
         <Route path="/ha" element={<HAConnect />} />
         <Route path="/ha-mapping" element={<Navigate to="/ha" replace />} />
         <Route path="/mine" element={<Mine />} />
-        <Route path="/mine/experiments" element={<Experiments glassPrototype={canPreviewIosGlass()
-          ? { enabled: glassPrototype, toggle: () => setGlassPrototype(enabled => !enabled) } : undefined} />} />
+        <Route path="/mine/experiments" element={<Experiments />} />
         <Route path="/mine/appearance" element={<AppAppearance />} />
         <Route path="/vehicle-manage" element={<VehicleList manage />} />
         <Route path="/operation-pin" element={<OperationPin />} />
@@ -244,8 +244,7 @@ function Screen() {
       </div>
     </div>
     {main && <SlidingSelector nav glass={Capacitor.getPlatform() === 'ios'} concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
-      optionLabels={tabs.map(([, label]) => label)} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
-    {main && glassPrototype && <IosGlassPrototype concealed={navigationHidden} dark={m.colorScheme === 'dark'} close={() => setGlassPrototype(false)} />}
+      nativeSymbols={tabSymbols} dark={m.colorScheme === 'dark'} optionLabels={tabLabels} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
     {toast && <div className="toast app-toast" role="status">{toast}</div>}
     {m.booted && expiredAccount && <SessionExpiredPrompt key={expiredAccount === 'ha' ? 'ha:' + m.ha.config?.url : 'cloud:' + m.profileScope} account={expiredAccount} />}
   </div>;

@@ -33,9 +33,9 @@ cd android
 
 执行 `pnpm package:ios` 生成一个真机侧载包 `ios/build/LeapMore-v<版本>-ios.ipa`。该文件带有临时签名，保留主应用与桌面小组件共享车况所需的 App Group。GitHub Actions 的「iOS IPA」工作流在版本标签或手动运行时提供同一份产物。
 
-使用 SideStore 导入 IPA 时选择「Keep App Extensions」，让主应用和小组件一起重签。安装后打开 LeapMore 同步一次车况，再添加小组件。使用 LiveContainer 可导入同一文件运行主应用，容器内的小组件无法注册到系统桌面。[LiveContainer 官方说明](https://github.com/LiveContainer/livecontainer.github.io/blob/main/docs/faq.md)
+iOS 26 的底部导航使用 UIKit 原生 Liquid Glass（标准样式）。网页按钮仍负责点击、手势与辅助功能；旧版 iOS、其他平台及开启降低透明度或提高对比度时，继续使用原有网页导航。
 
-测试 iOS 26 原生玻璃时，手动运行「iOS IPA」并勾选 `glass_prototype`，或在 macOS 上执行 `VITE_IOS_GLASS_PROTOTYPE=1 pnpm package:ios`。安装后进入「我的 → 实验功能 → 原生玻璃原型」，开启后返回底部导航页面，在导航栏上方的样片中切换 CSS 毛玻璃、原生玻璃和原生透明玻璃。观察背景有文字或图案时的滚动与横滑；正式导航栏不受影响。
+使用 SideStore 导入 IPA 时选择「Keep App Extensions」，让主应用和小组件一起重签。安装后打开 LeapMore 同步一次车况，再添加小组件。使用 LiveContainer 可导入同一文件运行主应用，容器内的小组件无法注册到系统桌面。[LiveContainer 官方说明](https://github.com/LiveContainer/livecontainer.github.io/blob/main/docs/faq.md)
 
 ## 鸿蒙
 

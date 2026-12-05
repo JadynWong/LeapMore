@@ -1,9 +1,13 @@
 import { Fragment, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent, ReactNode } from 'react';
+import { useIosGlassNavigation } from './useIosGlassNavigation';
 
-export function SlidingSelector({ options, optionLabels, selected, change, label, nav, glass, concealed = false }: {
+export function SlidingSelector({ options, optionLabels, selected, change, label, nav, glass, concealed = false, nativeSymbols, dark = false }: {
   options: ReactNode[]; optionLabels?: readonly string[]; selected: number; change: (index: number) => void; label: string; nav?: boolean; glass?: boolean; concealed?: boolean;
+  nativeSymbols?: readonly string[]; dark?: boolean;
 }) {
+  const rail = useRef<HTMLDivElement>(null);
+  useIosGlassNavigation(rail, optionLabels, nativeSymbols, concealed, dark);
   const pointer = useRef<{ id: number; x: number; y: number; left: number; width: number; dragging: boolean } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const suppress = useRef(false);
@@ -26,7 +30,7 @@ export function SlidingSelector({ options, optionLabels, selected, change, label
     }
     setPreview(clamp((event.clientX - press.left) / press.width - .5));
   }
-  return <div className={(nav ? 'tabbar' : 'record-tabs') + ' sliding-selector' + (glass ? ' nav-glass' : '') + (concealed ? ' nav-concealed' : '')}
+  return <div ref={rail} className={(nav ? 'tabbar' : 'record-tabs') + ' sliding-selector' + (glass ? ' nav-glass' : '') + (concealed ? ' nav-concealed' : '')}
     role={nav ? 'navigation' : 'tablist'} aria-label={label} aria-hidden={concealed || undefined} data-dragging={preview !== null || undefined}
     style={{ '--selection-count': options.length } as CSSProperties}
     onPointerDown={event => {
