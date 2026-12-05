@@ -7,7 +7,7 @@ const bridge = registerPlugin<{
   update(options: { visible: false } | {
     visible: true; x: number; y: number; width: number; height: number; viewportWidth: number;
     dark: boolean; iconMasks?: string[]; iconFrames: number[]; lensFrame: number[]; focusFrame?: number[];
-    highlighted: number; selected: number; moving: boolean; reduceMotion: boolean;
+    highlighted: number; moving: boolean; reduceMotion: boolean;
   }): Promise<void>;
 }>(name);
 
@@ -89,17 +89,13 @@ export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, ena
         return [bounds.left - rect.left, bounds.top - rect.top, bounds.width, bounds.height];
       };
       const focused = buttons.find(button => button.matches(':focus-visible'));
-      const selected = buttons.findIndex(button => button.getAttribute('aria-current') === 'page');
-      const lensFrame = relativeFrame(indicator);
-      const selectedFrame = buttons[selected] && relativeFrame(buttons[selected]);
+      const lensTraveling = indicator.getAnimations().some(animation => animation.playState === 'running' || animation.pending);
       const options = {
         visible: true as const, x: rect.left - (viewport?.offsetLeft ?? 0), y: top,
         width: rect.width, height: rect.height, viewportWidth: viewport?.width ?? window.innerWidth,
-        lensFrame, iconFrames: icons.flatMap(relativeFrame),
+        lensFrame: relativeFrame(indicator), iconFrames: icons.flatMap(relativeFrame),
         highlighted: Math.max(0, buttons.findIndex(button => button.dataset.highlighted === 'true')),
-        selected,
-        moving: bar.hasAttribute('data-dragging') || screen.classList.contains('tab-swipe-dragging')
-          || (!!selectedFrame && Math.abs(lensFrame[0] + lensFrame[2] / 2 - selectedFrame[0] - selectedFrame[2] / 2) > 1),
+        moving: bar.hasAttribute('data-dragging') || screen.classList.contains('tab-swipe-dragging') || lensTraveling,
         reduceMotion: reduceMotion.matches,
         focusFrame: focused && relativeFrame(focused), dark,
       };

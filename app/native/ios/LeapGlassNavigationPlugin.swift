@@ -13,7 +13,7 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func update(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             guard call.getBool("visible") == true else {
-                self.navigation?.isHidden = true
+                self.navigation?.hide()
                 call.resolve()
                 return
             }
@@ -24,10 +24,9 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
                   let lens = call.getArray("lensFrame", Double.self), lens.count == 4,
                   let iconFrames = call.getArray("iconFrames", Double.self), iconFrames.count == 16,
                   let highlighted = call.getInt("highlighted"), (0..<4).contains(highlighted),
-                  let selected = call.getInt("selected"), (0..<4).contains(selected),
                   ([x, y, width, height, viewportWidth] + lens + iconFrames).allSatisfy({ $0.isFinite }),
                   width > 0, height > 0, viewportWidth > 0 else {
-                self.navigation?.isHidden = true
+                self.navigation?.hide()
                 call.reject("无法同步 iOS 原生导航栏")
                 return
             }
@@ -35,7 +34,7 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
             if let masks = call.getArray("iconMasks", String.self) {
                 let images = masks.compactMap { mask in Data(base64Encoded: mask).flatMap { UIImage(data: $0) } }
                 guard masks.count == 4, images.count == 4 else {
-                    self.navigation?.isHidden = true
+                    self.navigation?.hide()
                     call.reject("无法读取导航图标")
                     return
                 }
@@ -56,7 +55,7 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
                                       width: CGFloat(width) * scale, height: CGFloat(height) * scale)
             navigation.overrideUserInterfaceStyle = dark ? .dark : .light
             navigation.update(lens: frame(lens), iconFrames: (0..<4).map { frame(iconFrames, at: $0 * 4) },
-                              highlighted: highlighted, selected: selected, dark: dark,
+                              highlighted: highlighted, dark: dark,
                               moving: call.getBool("moving") == true,
                               reduceMotion: call.getBool("reduceMotion") == true,
                               focused: focus.flatMap { $0.count == 4 && $0.allSatisfy { $0.isFinite } ? frame($0) : nil })
@@ -75,10 +74,7 @@ private final class GlassNavigationView: UIVisualEffectView {
     private let lensShade = UIView()
     private let icons = (0..<4).map { _ in UIImageView() }
     private let focus = UIView()
-    private var selectedIndex: Int?
-    private var moving = false
-    private var pulsing = false
-    private var pulseRevision = 0
+    private var lensLifted = false
     private var lensInFront = false
     var hasIcons: Bool { icons.allSatisfy { $0.image != nil } }
 
@@ -123,8 +119,7 @@ private final class GlassNavigationView: UIVisualEffectView {
                 blue: CGFloat(hex & 255) / 255, alpha: alpha)
     }
 
-    private func updateLensOrder() {
-        let inFront = moving || pulsing
+    private func setLensInFront(_ inFront: Bool) {
         guard lensInFront != inFront else { return }
         lensInFront = inFront
         if inFront {
@@ -134,45 +129,46 @@ private final class GlassNavigationView: UIVisualEffectView {
         }
     }
 
-    func update(lens: CGRect, iconFrames: [CGRect], highlighted: Int, selected: Int, dark: Bool,
+    func hide() {
+        isHidden = true
+        lensLifted = false
+        lensEffect.layer.removeAllAnimations()
+        lensShade.layer.removeAllAnimations()
+        lensEffect.transform = .identity
+        setLensInFront(false)
+    }
+
+    private func updateLensLift(moving: Bool, reduceMotion: Bool, dark: Bool) {
+        let restingShade: CGFloat = dark ? 0.28 : 0.08
+        if reduceMotion || UIAccessibility.isReduceMotionEnabled {
+            lensLifted = false
+            lensEffect.layer.removeAllAnimations()
+            lensShade.layer.removeAllAnimations()
+            lensEffect.transform = .identity
+            lensShade.alpha = restingShade
+            setLensInFront(false)
+            return
+        }
+        guard lensLifted != moving else {
+            if !moving { lensShade.alpha = restingShade }
+            return
+        }
+        lensLifted = moving
+        if moving { setLensInFront(true) }
+        UIView.animate(withDuration: moving ? 0.12 : 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            self.lensEffect.transform = moving ? CGAffineTransform(scaleX: 1.18, y: 1.18) : .identity
+            self.lensShade.alpha = moving ? 0 : restingShade
+        } completion: { finished in
+            if finished && !self.lensLifted { self.setLensInFront(false) }
+        }
+    }
+
+    func update(lens: CGRect, iconFrames: [CGRect], highlighted: Int, dark: Bool,
                 moving: Bool, reduceMotion: Bool, focused: CGRect?) {
-        self.moving = moving
         indicator.frame = lens
         lensShade.layer.cornerRadius = lens.height / 2
-        let restingShade: Float = dark ? 0.28 : 0.08
-        lensShade.layer.opacity = moving ? 0 : restingShade
-        if reduceMotion || UIAccessibility.isReduceMotionEnabled {
-            if pulsing { pulseRevision += 1; pulsing = false }
-            lensEffect.layer.removeAnimation(forKey: "selection")
-            lensShade.layer.removeAnimation(forKey: "selection")
-        } else if let selectedIndex, selectedIndex != selected, !isHidden, window != nil {
-            pulsing = true
-            pulseRevision += 1
-            let revision = pulseRevision
-            let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
-            pulse.values = [1.0, 1.18, 0.98, 1.0]
-            pulse.keyTimes = [0, 0.35, 0.78, 1]
-            pulse.timingFunctions = [
-                CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut),
-                CAMediaTimingFunction(name: .easeOut),
-            ]
-            pulse.duration = 0.30
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { [weak self] in
-                guard let self, self.pulseRevision == revision else { return }
-                self.pulsing = false
-                self.updateLensOrder()
-            }
-            lensEffect.layer.add(pulse, forKey: "selection")
-            let shade = CAKeyframeAnimation(keyPath: "opacity")
-            shade.values = [Float(0), Float(0), restingShade]
-            shade.keyTimes = [0, 0.35, 1]
-            shade.duration = pulse.duration
-            lensShade.layer.add(shade, forKey: "selection")
-            CATransaction.commit()
-        }
-        selectedIndex = selected
-        updateLensOrder()
+        updateLensLift(moving: moving, reduceMotion: reduceMotion, dark: dark)
         if let focused {
             focus.isHidden = false
             focus.frame = focused
