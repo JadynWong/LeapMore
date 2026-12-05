@@ -14,7 +14,7 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
   const start = useRef<{ id: number; x: number; y: number; route: string } | null>(null);
   const suppress = useRef(false);
   const cache = useRef(new Map<string, ReturnType<typeof capturePage>>());
-  const arrival = useRef<{ route: string; direction: number }>();
+  const arrival = useRef<{ route: string; direction: number; displacement: number; outgoing: ReturnType<typeof capturePage> }>();
   const onSelect = useRef(select);
   useLayoutEffect(() => { onSelect.current = select; }, [select]);
   useLayoutEffect(() => { cache.current.clear(); arrival.current = undefined; }, [scope]);
@@ -39,12 +39,6 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
     let timeout: number | undefined;
     const entry = arrival.current;
     arrival.current = undefined;
-    if (entry?.route === route && !reduced.matches) {
-      const animation = animate(viewport, entry.direction * viewport.clientWidth * .22, 0);
-      animations.push(animation);
-      animation.onfinish = () => animation.cancel();
-    }
-
     function reset() {
       tracking = undefined;
       settling = false;
@@ -58,6 +52,18 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
       root!.style.removeProperty('--nav-swipe-position');
       root!.classList.remove('tab-swipe-active');
       root!.classList.remove('tab-swipe-dragging');
+    }
+
+    if (entry?.route === route && !reduced.matches) {
+      const width = viewport.clientWidth;
+      preview = entry.outgoing.page;
+      root.append(preview);
+      preview.querySelector('.app-view')?.scrollTo(0, entry.outgoing.scrollTop);
+      root.classList.add('tab-swipe-active');
+      settling = true;
+      const arrivalAnimation = animate(viewport, entry.displacement + entry.direction * width, 0);
+      animations.push(arrivalAnimation, animate(preview, entry.displacement, -entry.direction * width));
+      arrivalAnimation.onfinish = reset;
     }
 
     function paint(delta: number) {
@@ -87,7 +93,9 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
     }
 
     function settle(destination?: string, direction = 0) {
-      if (destination && !reduced.matches) {
+      if (modalOpen() || document.hidden) { reset(); return; }
+      if (reduced.matches || (!displacement && !preview)) { reset(); if (destination) onSelect.current(destination); return; }
+      if (destination) {
         const saved = capturePage(root!, viewport, 'tab-swipe-snapshot');
         saved.page.classList.remove('tab-swipe-active');
         saved.page.querySelector<HTMLElement>('.app-view')?.style.removeProperty('translate');
@@ -98,14 +106,22 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
           const oldest = cache.current.keys().next();
           if (!oldest.done) cache.current.delete(oldest.value);
         }
+        // With no destination snapshot, slide in the live route beside the outgoing snapshot.
+        if (!preview) {
+          settling = true;
+          root!.classList.remove('tab-swipe-dragging');
+          root!.style.setProperty('--nav-swipe-position', `${targetTab(direction) * 100}%`);
+          arrival.current = { route: destination === '/records?tab=trips' ? '/records' : destination, direction, displacement, outgoing: saved };
+          timeout = window.setTimeout(() => { arrival.current = undefined; reset(); }, 500);
+          onSelect.current(destination);
+          return;
+        }
       }
       const commit = () => {
         if (!destination || modalOpen() || document.hidden) { reset(); return; }
-        if (!preview) arrival.current = { route: destination === '/records?tab=trips' ? '/records' : destination, direction };
         timeout = window.setTimeout(reset, 500);
         onSelect.current(destination);
       };
-      if (reduced.matches || (!displacement && !preview)) { reset(); if (destination) onSelect.current(destination); return; }
       settling = true;
       root!.classList.remove('tab-swipe-dragging');
       root!.style.setProperty('--nav-swipe-position', `${(destination ? targetTab(direction) : selectedTab) * 100}%`);

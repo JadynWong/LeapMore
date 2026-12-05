@@ -49,7 +49,30 @@ try {
     })()`);
     assert.ok(indicatorRatio > .4 && indicatorRatio < .7, 'The bottom indicator follows the page swipe before route commit');
   });
-  for (const path of ['/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
+  const recordTransition = async (direction, expected) => {
+    await tabDrag(direction, expected, async () => {
+      await b.run(`(() => {
+        window.recordSwipeAnimations = [];
+        const animate = Element.prototype.animate;
+        window.restoreRecordAnimation = () => { Element.prototype.animate = animate; };
+        Element.prototype.animate = function (frames, options) {
+          if (this.matches('.app-screen > .app-view, .tab-swipe-snapshot') && frames.every(frame => frame.translate)) {
+            window.recordSwipeAnimations.push(frames.map(frame => parseFloat(frame.translate)));
+          }
+          return animate.call(this, frames, options);
+        };
+      })()`);
+    });
+    const transitions = await b.run('restoreRecordAnimation(); recordSwipeAnimations');
+    const sign = direction === 'left' ? -1 : 1;
+    assert.equal(transitions.some(([from, to]) => sign * from > 0 && sign * to <= 0), false,
+      'A committed records swipe never sends the outgoing viewport back to center');
+    assert.ok(transitions.some(([from, to]) => sign * from > 0 && sign * to > sign * from)
+      && transitions.some(([from, to]) => sign * from < 0 && to === 0),
+    'Outgoing and incoming records pages slide in the same direction');
+  };
+  await recordTransition('left', '/records?tab=charges');
+  for (const path of ['/energy', '/mine', '/mine']) await tabDrag('left', path);
   await tabDrag('right', '/energy', async () => {
     assert.equal(await b.run('location.hash'), '#/mine');
     assert.equal(await b.run(`document.querySelector('.tab-swipe-snapshot .appbar .title')?.textContent`), '统计', 'A visited neighboring tab is previewed before routing');
@@ -61,6 +84,11 @@ try {
   assert.equal(await b.run(`document.querySelector('.app-screen').style.getPropertyValue('--nav-swipe-position')`), '', 'A cancelled swipe releases the bottom indicator');
   for (const path of ['/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
   assert.equal(await b.run('history.length'), beforeTabSwipes, 'Root swipe chain does not add history entries');
+  await route('/records?tab=charges');
+  await b.reload();
+  await route('/records?tab=charges');
+  await recordTransition('right', '/records?tab=trips');
+  await route('/home');
   const refreshPoint = await b.run(`(() => {
     const button = document.querySelector('.hero-refresh');
     window.refreshClicks = 0;

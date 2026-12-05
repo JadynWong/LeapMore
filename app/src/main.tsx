@@ -7,14 +7,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import { ModelProvider } from './features/context';
 import { androidWidgetControl } from './platform/widgets';
-import { installGestureDiagnostics } from './platform/gestureDiagnostics';
 import './theme.css';
 import './app.css';
 
 const queries = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, refetchOnReconnect: 'always', retry: 1 } } });
 const widgetControl = androidWidgetControl();
 if (widgetControl) document.documentElement.classList.add('widget-control-window');
-installGestureDiagnostics();
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queries}><HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><ModelProvider widgetControl={!!widgetControl}><App widgetControl={widgetControl} /></ModelProvider></HashRouter></QueryClientProvider>,
 );

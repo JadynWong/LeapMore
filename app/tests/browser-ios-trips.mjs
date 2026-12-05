@@ -233,6 +233,13 @@ try {
   const route = async path => { await b.run('location.hash=' + JSON.stringify(path)); };
   await route('/home'); await until(`!!document.querySelector('.hero-tools button[aria-label="刷新"]:not(:disabled)')`);
   assert.equal(await b.run('!!document.querySelector(".tabbar.nav-glass")'), true, 'The iOS native shell enables the glass navigation theme');
+  assert.equal(await b.run('!!document.querySelector("[data-gesture-diagnostics]")'), false, 'The temporary gesture overlay is no longer installed');
+  const navBackdrop = () => b.run('getComputedStyle(document.querySelector(".tabbar")).backdropFilter');
+  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-contrast', value: 'less' }] });
+  assert.match(await navBackdrop(), /blur\(/, 'Glass is applied unless the user requests less transparency or high contrast');
+  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+  assert.equal(await navBackdrop(), 'none', 'Reduced transparency disables the glass blur');
+  await b.send('Emulation.setEmulatedMedia', { features: [] });
   const edge = (edgePhase, distance = 0) => b.run(`window.dispatchEvent(Object.assign(new Event('leapmore:edgeback'), ${JSON.stringify({ edgePhase, distance })}))`);
   const edgeBack = async () => { await edge('began'); await edge('committed', 145); };
   await until('window.edgeBackEnabled === false');

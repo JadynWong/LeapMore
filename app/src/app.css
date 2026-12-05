@@ -66,16 +66,27 @@ button:disabled { cursor: default; }
 .screen .tab-indicator { transition-timing-function: var(--ease-drawer); }
 .tab-swipe-dragging > .tabbar .tab-indicator { transition: none; }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-    .tabbar.nav-glass {
-      --nav-glass: linear-gradient(165deg, #ffffffb3, #f5f8fc75);
-      --nav-lens: linear-gradient(160deg, #fffffff0, #ffffff73);
-      -webkit-backdrop-filter: blur(20px) saturate(155%);
-      backdrop-filter: blur(20px) saturate(155%);
-    }
-    html[data-theme="dark"] .tabbar.nav-glass {
-      --nav-glass: linear-gradient(165deg, #303c4ac9, #202731b3);
-      --nav-lens: linear-gradient(160deg, #738299a3, #56627555);
+  .tabbar.nav-glass {
+    --nav-glass: linear-gradient(165deg, #ffffffad, #e5edf35e);
+    --nav-lens: linear-gradient(160deg, #fffffff0, #f6fbff70);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+    backdrop-filter: blur(18px) saturate(165%);
+    box-shadow: inset 0 1px 1px #fffe, inset 0 -1px 1px #61809a40, 0 6px 22px #152b4830;
+  }
+  html[data-theme="dark"] .tabbar.nav-glass {
+    --nav-glass: linear-gradient(165deg, #354653bf, #11192388);
+    --nav-lens: linear-gradient(160deg, #859caf9e, #62748b48);
+    box-shadow: inset 0 1px 1px #fff5, inset 0 -1px 1px #a8caff33, 0 6px 22px #0006;
+  }
+  .tabbar.nav-glass .tab-indicator {
+    box-shadow: inset 0 1px 1px var(--nav-rim), inset 0 -1px 1px #6684a54d, 0 2px 6px #142b4430;
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    .tabbar.nav-glass, html[data-theme] .tabbar.nav-glass {
+      --nav-lens: var(--card-2);
+      background: var(--card);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
   }
 }
