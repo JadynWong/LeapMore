@@ -73,6 +73,9 @@ private final class GlassNavigationView: UIVisualEffectView {
     private let lensEffect = UIVisualEffectView(effect: UIGlassEffect(style: .clear))
     private let lensShade = UIView()
     private let icons = (0..<4).map { _ in UIImageView() }
+    private let lensForeground = UIView()
+    private let lensMask = UIView()
+    private let lensIcons = (0..<4).map { _ in UIImageView() }
     private let focus = UIView()
     private var lensLifted = false
     private var lensInFront = false
@@ -94,6 +97,15 @@ private final class GlassNavigationView: UIVisualEffectView {
             icon.contentMode = .scaleAspectFit
             contentView.addSubview(icon)
         }
+        // Redraw the original glyphs above the moving glass, clipped to its face.
+        lensForeground.alpha = 0
+        lensMask.backgroundColor = .black
+        lensForeground.mask = lensMask
+        for icon in lensIcons {
+            icon.contentMode = .scaleAspectFit
+            lensForeground.addSubview(icon)
+        }
+        contentView.addSubview(lensForeground)
         contentView.addSubview(focus)
     }
 
@@ -111,7 +123,11 @@ private final class GlassNavigationView: UIVisualEffectView {
     }
 
     func setIcons(_ images: [UIImage]) {
-        for (icon, image) in zip(icons, images) { icon.image = image.withRenderingMode(.alwaysTemplate) }
+        for index in icons.indices {
+            let image = images[index].withRenderingMode(.alwaysTemplate)
+            icons[index].image = image
+            lensIcons[index].image = image
+        }
     }
 
     private func color(_ hex: Int, alpha: CGFloat = 1) -> UIColor {
@@ -123,7 +139,7 @@ private final class GlassNavigationView: UIVisualEffectView {
         guard lensInFront != inFront else { return }
         lensInFront = inFront
         if inFront {
-            contentView.insertSubview(indicator, belowSubview: focus)
+            contentView.insertSubview(indicator, belowSubview: lensForeground)
         } else {
             contentView.insertSubview(indicator, belowSubview: icons[0])
         }
@@ -131,22 +147,27 @@ private final class GlassNavigationView: UIVisualEffectView {
 
     func hide() {
         isHidden = true
+        lensShade.layer.removeAllAnimations()
+        resetLensLift()
+    }
+
+    private func resetLensLift() {
         lensLifted = false
         lensEffect.layer.removeAllAnimations()
-        lensShade.layer.removeAllAnimations()
+        lensMask.layer.removeAllAnimations()
+        lensForeground.layer.removeAllAnimations()
         lensEffect.transform = .identity
+        lensMask.transform = .identity
+        lensForeground.alpha = 0
         setLensInFront(false)
     }
 
     private func updateLensLift(moving: Bool, reduceMotion: Bool, dark: Bool) {
         let restingShade: CGFloat = dark ? 0.28 : 0.08
         if reduceMotion || UIAccessibility.isReduceMotionEnabled {
-            lensLifted = false
-            lensEffect.layer.removeAllAnimations()
+            resetLensLift()
             lensShade.layer.removeAllAnimations()
-            lensEffect.transform = .identity
             lensShade.alpha = restingShade
-            setLensInFront(false)
             return
         }
         guard lensLifted != moving else {
@@ -157,7 +178,10 @@ private final class GlassNavigationView: UIVisualEffectView {
         if moving { setLensInFront(true) }
         UIView.animate(withDuration: moving ? 0.12 : 0.18, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-            self.lensEffect.transform = moving ? CGAffineTransform(scaleX: 1.18, y: 1.18) : .identity
+            let transform = moving ? CGAffineTransform(scaleX: 1.18, y: 1.18) : .identity
+            self.lensEffect.transform = transform
+            self.lensMask.transform = transform
+            self.lensForeground.alpha = moving ? 1 : 0
             self.lensShade.alpha = moving ? 0 : restingShade
         } completion: { finished in
             if finished && !self.lensLifted { self.setLensInFront(false) }
@@ -168,6 +192,11 @@ private final class GlassNavigationView: UIVisualEffectView {
                 moving: Bool, reduceMotion: Bool, focused: CGRect?) {
         indicator.frame = lens
         lensShade.layer.cornerRadius = lens.height / 2
+        lensForeground.frame = bounds
+        let face = lens.insetBy(dx: 1, dy: 1)
+        lensMask.bounds = CGRect(origin: .zero, size: face.size)
+        lensMask.center = CGPoint(x: face.midX, y: face.midY)
+        lensMask.layer.cornerRadius = face.height / 2
         updateLensLift(moving: moving, reduceMotion: reduceMotion, dark: dark)
         if let focused {
             focus.isHidden = false
@@ -178,8 +207,11 @@ private final class GlassNavigationView: UIVisualEffectView {
             focus.isHidden = true
         }
         for index in icons.indices {
-            icons[index].tintColor = index == highlighted ? color(dark ? 0x8bc9ec : 0x176b9b) : color(dark ? 0xc0cad2 : 0x53616e)
+            let tint = index == highlighted ? color(dark ? 0x8bc9ec : 0x176b9b) : color(dark ? 0xc0cad2 : 0x53616e)
+            icons[index].tintColor = tint
             icons[index].frame = iconFrames[index]
+            lensIcons[index].tintColor = tint
+            lensIcons[index].frame = iconFrames[index]
         }
     }
 }
