@@ -22,7 +22,7 @@ try {
   await b.run(`localStorage.setItem('leapmore.mode', '"demo"'); localStorage.setItem('leapmore.activeVehicle', '"demo-c10"');`);
   await b.reload();
   await route('/home');
-  const tabDrag = async (direction, expected) => {
+  const tabDrag = async (direction, expected, beforeEnd) => {
     const y = await b.run(`(() => {
       if (!location.hash.startsWith('#/records')) return 12;
       const { top, bottom } = document.querySelector('.records-page').getBoundingClientRect();
@@ -33,14 +33,27 @@ try {
       throw Error('No record content swipe target');
     })()`);
     const left = { x: 92, y }, right = { x: 298, y };
-    await swipe(direction === 'left' ? right : left, direction === 'left' ? left : right);
-    await wait(200);
+    await swipe(direction === 'left' ? right : left, direction === 'left' ? left : right, beforeEnd);
+    await wait(250);
     assert.equal(await b.run('location.hash'), '#' + expected, `Root swipe chain: ${direction} to ${expected}`);
   };
   const beforeTabSwipes = await b.run('history.length');
   await tabDrag('right', '/home');
-  for (const path of ['/records', '/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
-  for (const path of ['/energy', '/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
+  await tabDrag('left', '/records', async () => {
+    assert.equal(await b.run('location.hash'), '#/home');
+    assert.match(await b.run(`document.querySelector('.app-screen > .app-view').style.translate`), /^-[1-9]/, 'An unvisited tab follows the finger before routing');
+    assert.equal(await b.run('!!document.querySelector(".tab-swipe-snapshot")'), false);
+  });
+  for (const path of ['/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
+  await tabDrag('right', '/energy', async () => {
+    assert.equal(await b.run('location.hash'), '#/mine');
+    assert.equal(await b.run(`document.querySelector('.tab-swipe-snapshot .appbar .title')?.textContent`), '统计', 'A visited neighboring tab is previewed before routing');
+  });
+  await swipe({x:135,y:12}, {x:166,y:12});
+  await wait(250);
+  assert.equal(await b.run('location.hash'), '#/energy', 'A short tab drag rolls back');
+  assert.equal(await b.run('!!document.querySelector(".tab-swipe-snapshot")'), false);
+  for (const path of ['/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
   assert.equal(await b.run('history.length'), beforeTabSwipes, 'Root swipe chain does not add history entries');
   const refreshPoint = await b.run(`(() => {
     const button = document.querySelector('.hero-refresh');
@@ -70,6 +83,23 @@ try {
   assert.equal(claimedMove, true, 'Horizontal touchmove is claimed even when the pointer stream is cancelled');
   await wait(200);
   assert.equal(await b.run('location.hash'), '#/energy', 'A complete touch swipe survives pointer cancellation');
+  await route('/mine');
+  const clickLabel = label => b.run(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === ${JSON.stringify(label)}).click()`);
+  await clickLabel('隐私与免责声明');
+  await wait(280);
+  const handleY = await b.run(`(() => { const r = document.querySelector('.sheet-swipe-handle').getBoundingClientRect(); return r.top + r.height / 2; })()`);
+  await swipe({x:195,y:handleY}, {x:195,y:handleY + 18});
+  await wait(230);
+  assert.equal(await b.run('!!document.querySelector("dialog[open]")'), true, 'A short drag leaves the opt-in sheet open');
+  await swipe({x:195,y:handleY}, {x:195,y:handleY + 115}, async () => {
+    assert.match(await b.run('document.querySelector("dialog[open] .sheet").style.translate'), /^0(?:px)? [1-9]/, 'The sheet follows the handle while dragging');
+  });
+  await wait(250);
+  assert.equal(await b.run('!!document.querySelector("dialog[open]")'), false, 'A downward handle drag dismisses only the sheet');
+  assert.equal(await b.run('location.hash'), '#/mine');
+  await clickLabel('退出登录');
+  assert.equal(await b.run('!!document.querySelector("dialog[open] .sheet-swipe-handle")'), false, 'The logout confirmation does not opt in');
+  await b.click('dialog[open] .confirm-btns button');
   await route('/home');
   await b.run(`document.querySelector('.hero-title .name-btn').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   assert.equal(await b.run(`getComputedStyle(document.querySelector('input[aria-label="车辆昵称"]')).userSelect`), 'text');
@@ -360,7 +390,8 @@ try {
   await b.click('.record-month .record-day > summary');
   assert.ok(await b.run("!!document.querySelector('.record-month .record-day[open] a[href*=trips]')"));
   await swipe({x:270,y:243},{x:80,y:243});
-  await wait(150);
+  await wait(250);
+  assert.equal(await b.run('location.hash'), '#/records?tab=charges', 'The existing records gesture completes its transition before assertions');
   assert.equal(await b.run("document.querySelector('.record-range-toggle').textContent"),'全部');
   await b.click('.record-month > button');
   assert.ok(await b.run(`(() => {
@@ -385,7 +416,7 @@ try {
     })()`));
   }
   await swipe({x:80,y:250},{x:270,y:250});
-  await wait(150);
+  await wait(250);
   for (const range of ['本周', '本月']) {
     await period('行程', range);
     await wait(100);

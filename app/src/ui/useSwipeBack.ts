@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
+import { capturePage } from './pageSnapshot';
 
 const excluded = 'a, button, input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .paint-picker, .wrap-editor, .trip-metrics-handle';
 const modalOpen = () => !!document.querySelector('dialog[open]');
@@ -51,12 +52,7 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
       const href = link.hash;
       if (href === '#' + route || reduced.matches) return;
       // A DOM snapshot avoids mounting a second copy of a data-driven route.
-      const page = root.cloneNode(true) as HTMLElement;
-      page.querySelectorAll('dialog, iframe, video, .app-toast, .swipe-back-snapshot, .vehicle-surfaces[hidden], .energy-screen[hidden]').forEach(node => node.remove());
-      page.inert = true;
-      page.setAttribute('aria-hidden', 'true');
-      page.classList.add('swipe-back-snapshot');
-      snapshot.current = { page, scrollTop: front.scrollTop, from: '#' + route, to: href, scope };
+      snapshot.current = { ...capturePage(root, front, 'swipe-back-snapshot'), from: '#' + route, to: href, scope };
     }
 
     function begin(touch?: TouchOrigin) {

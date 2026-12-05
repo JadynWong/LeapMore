@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, PointerEvent, RefObject } from 'react';
+import { capturePage } from './pageSnapshot';
 
 const excluded = 'input, select, textarea, [contenteditable], [role="slider"], dialog, .sliding-selector, .amap-view, .sample-timeline, .energy-plot, .model-orbit, [data-no-tab-swipe]';
 const modalOpen = () => !!document.querySelector('dialog[open]');
@@ -8,18 +9,107 @@ function swipeDirection(dx: number, dy: number) {
   return Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.5 ? (dx < 0 ? 1 : -1) : undefined;
 }
 
-export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, enabled: boolean, select: (direction: -1 | 1) => void) {
+export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scope: string, neighbors: readonly [string | undefined, string | undefined], select: (route: string) => void) {
   const start = useRef<{ id: number; x: number; y: number; route: string } | null>(null);
   const suppress = useRef(false);
+  const cache = useRef(new Map<string, ReturnType<typeof capturePage>>());
+  const arrival = useRef<{ route: string; direction: number }>();
   const onSelect = useRef(select);
   useLayoutEffect(() => { onSelect.current = select; }, [select]);
+  useLayoutEffect(() => { cache.current.clear(); arrival.current = undefined; }, [scope]);
+  const [previous, next] = neighbors;
+  const enabled = !!(previous || next);
   useLayoutEffect(() => {
     if (!enabled || !view.current) return;
     const viewport = view.current;
+    const root = viewport.parentElement;
+    if (!root) return;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const target = (direction: number) => direction < 0 ? previous : next;
+    const animate = (element: HTMLElement, from: number, to: number) => element.animate(
+      [{ translate: `${from}px` }, { translate: `${to}px` }],
+      { duration: 180, easing: 'cubic-bezier(.23, 1, .32, 1)', fill: 'forwards' });
     let tracking: { id: number; x: number; y: number; horizontal: boolean } | undefined;
+    let preview: HTMLElement | undefined;
+    let displacement = 0, previewOffset = 0;
+    let animations: Animation[] = [];
+    let settling = false;
+    let timeout: number | undefined;
+    const entry = arrival.current;
+    arrival.current = undefined;
+    if (entry?.route === route && !reduced.matches) {
+      const animation = animate(viewport, entry.direction * viewport.clientWidth * .22, 0);
+      animations.push(animation);
+      animation.onfinish = () => animation.cancel();
+    }
+
+    function reset() {
+      tracking = undefined;
+      settling = false;
+      window.clearTimeout(timeout);
+      animations.forEach(animation => animation.cancel());
+      animations = [];
+      preview?.remove();
+      preview = undefined;
+      displacement = 0;
+      viewport.style.removeProperty('translate');
+      root!.classList.remove('tab-swipe-active');
+    }
+
+    function paint(delta: number) {
+      if (reduced.matches) return;
+      const direction = delta < 0 ? 1 : -1, width = viewport.clientWidth;
+      const destination = target(direction);
+      const saved = destination && cache.current.get(destination);
+      if (preview !== (saved ? saved.page : undefined)) {
+        preview?.remove();
+        preview = saved ? saved.page : undefined;
+        if (preview && saved) {
+          root!.append(preview);
+          preview.querySelector('.app-view')?.scrollTo(0, saved.scrollTop);
+        }
+      }
+      displacement = saved ? Math.max(-width, Math.min(width, delta)) : Math.sign(delta) * Math.min(56, Math.abs(delta) * .27);
+      viewport.style.translate = `${displacement}px`;
+      if (preview) {
+        previewOffset = displacement + direction * width;
+        preview.style.translate = `${previewOffset}px`;
+      }
+      root!.classList.add('tab-swipe-active');
+    }
+
+    function settle(destination?: string, direction = 0) {
+      if (destination && !reduced.matches) {
+        const saved = capturePage(root!, viewport, 'tab-swipe-snapshot');
+        saved.page.classList.remove('tab-swipe-active');
+        saved.page.querySelector<HTMLElement>('.app-view')?.style.removeProperty('translate');
+        saved.page.querySelector('.tabbar')?.remove();
+        cache.current.delete(route);
+        cache.current.set(route, saved);
+        if (cache.current.size > 5) {
+          const oldest = cache.current.keys().next();
+          if (!oldest.done) cache.current.delete(oldest.value);
+        }
+      }
+      const commit = () => {
+        if (!destination || modalOpen() || document.hidden) { reset(); return; }
+        if (!preview) arrival.current = { route: destination === '/records?tab=trips' ? '/records' : destination, direction };
+        timeout = window.setTimeout(reset, 500);
+        onSelect.current(destination);
+      };
+      if (reduced.matches || (!displacement && !preview)) { reset(); if (destination) onSelect.current(destination); return; }
+      settling = true;
+      const width = viewport.clientWidth;
+      const front = animate(viewport, displacement, destination && preview ? -direction * width : 0);
+      animations.push(front);
+      if (preview) animations.push(animate(preview, previewOffset, destination ? 0 : Math.sign(previewOffset || -displacement) * width));
+      front.onfinish = commit;
+    }
 
     function begin(event: TouchEvent) {
-      tracking = undefined;
+      if (event.touches.length !== 1) { reset(); return; }
+      if (settling) return;
+      reset();
       suppress.current = false;
       if (event.touches.length !== 1 || !(event.target instanceof Element) || event.target.closest(excluded) || modalOpen()) return;
       const point = event.changedTouches[0];
@@ -30,42 +120,54 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, enab
 
     function move(event: TouchEvent) {
       if (!tracking) return;
-      if (event.touches.length !== 1 || modalOpen()) { tracking = undefined; return; }
+      if (event.touches.length !== 1 || modalOpen()) { reset(); return; }
       const point = event.touches[0];
       if (point.identifier !== tracking.id) return;
       const dx = Math.abs(point.clientX - tracking.x), dy = Math.abs(point.clientY - tracking.y);
       if (!tracking.horizontal) {
         if (dy > 12 && dy >= dx) { tracking = undefined; return; }
         if (dx < 12 || dx < dy * 1.5) return;
+        if (!event.cancelable) { reset(); return; }
         tracking.horizontal = true;
       }
       // Claim only a horizontal drag, leaving scrolling, pinch zoom and taps to the WebView.
       if (event.cancelable) event.preventDefault();
+      paint(point.clientX - tracking.x);
     }
 
     function end(event: TouchEvent) {
       const gesture = tracking;
       tracking = undefined;
-      if (!gesture?.horizontal || modalOpen()) return;
+      if (!gesture?.horizontal) return;
+      if (modalOpen()) { reset(); return; }
       const point = Array.from(event.changedTouches).find(touch => touch.identifier === gesture.id);
-      if (!point) return;
+      if (!point) { reset(); return; }
       suppress.current = true;
       const direction = swipeDirection(point.clientX - gesture.x, point.clientY - gesture.y);
-      if (direction !== undefined) onSelect.current(direction);
+      settle(direction === undefined ? undefined : target(direction), direction);
     }
 
-    const cancel = () => { tracking = undefined; };
+    const cancel = () => { if (tracking?.horizontal) { tracking = undefined; settle(); } else reset(); };
+    const visibility = () => { if (document.hidden) reset(); };
+    const observer = new MutationObserver(() => { if ((tracking || settling) && modalOpen()) reset(); });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('resize', reset);
     viewport.addEventListener('touchstart', begin, { passive: true });
     viewport.addEventListener('touchmove', move, { passive: false });
     viewport.addEventListener('touchend', end, { passive: true });
     viewport.addEventListener('touchcancel', cancel, { passive: true });
     return () => {
+      reset();
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('resize', reset);
       viewport.removeEventListener('touchstart', begin);
       viewport.removeEventListener('touchmove', move);
       viewport.removeEventListener('touchend', end);
       viewport.removeEventListener('touchcancel', cancel);
     };
-  }, [view, route, enabled]);
+  }, [view, route, enabled, previous, next, scope]);
 
   return {
     onPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -91,7 +193,8 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, enab
       const direction = swipeDirection(event.clientX - p.x, event.clientY - p.y);
       if (direction === undefined) return;
       suppress.current = true;
-      select(direction);
+      const destination = direction < 0 ? previous : next;
+      if (destination) select(destination);
     },
     onClickCapture(event: MouseEvent<HTMLDivElement>) {
       if (suppress.current && event.detail) { event.preventDefault(); event.stopPropagation(); }

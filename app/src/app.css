@@ -30,6 +30,11 @@ button:disabled { cursor: default; }
 .with-nav > .app-view > .app-scroll-content { touch-action: pan-y; touch-action: pan-y pinch-zoom; }
 .swipe-back-snapshot { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .swipe-back-previewing > .app-view { position: relative; z-index: 1; background: var(--bg); box-shadow: -6px 0 24px #0003; }
+.tab-swipe-snapshot { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.tab-swipe-active > .app-view { position: relative; z-index: 1; }
+.tab-swipe-active:not(.home-screen) > .app-view { background: var(--bg); }
+.sheet-swipe-handle { display: grid; place-items: center; height: 30px; margin: -10px 0 0; touch-action: none; cursor: grab; }
+.sheet-swipe-handle > .grabber { margin: 0; }
 .app-scroll-content {
   --page-rebound: translate 240ms var(--ease-out);
 }

@@ -135,20 +135,22 @@ function Screen() {
   const authRoutes = ['/welcome', '/login', '/subaccount', '/ha'];
   const publicRoutes = [...authRoutes, '/vehicle-access', '/states'];
   const main = m.booted && !m.expired && m.vehicle && tab >= 0;
-  const tabSwipe = useTabSwipe(body, path + location.search, !!main, direction => {
-    const hasRecordTabs = m.canSee('mileage');
-    const onCharges = new URLSearchParams(location.search).get('tab') === 'charges';
-    if (path === '/records' && hasRecordTabs && (direction === 1 ? !onCharges : onCharges)) {
-      navigate('/records?tab=' + (direction === 1 ? 'charges' : 'trips'), { replace: true });
-      return;
-    }
-    const next = tabs[tab + direction]?.[0];
-    if (!next) return;
-    navigate(next === '/records' && direction === -1 && hasRecordTabs ? '/records?tab=charges' : next, { replace: true });
-  });
   const atAppearance = path === '/appearance';
   const diagnosticViewer = path === '/states' && new URLSearchParams(location.search).get('check') === '3d';
   const homeKey = m.booted && !m.expired && m.mode && m.vehicle ? JSON.stringify([m.mode, m.cloudKey, m.vehicle.id]) : '';
+  const hasRecordTabs = m.canSee('mileage');
+  const onCharges = new URLSearchParams(location.search).get('tab') === 'charges';
+  const neighbor = (direction: -1 | 1) => {
+    if (!main) return;
+    if (path === '/records' && hasRecordTabs && (direction === 1 ? !onCharges : onCharges)) {
+      return '/records?tab=' + (direction === 1 ? 'charges' : 'trips');
+    }
+    const next = tabs[tab + direction]?.[0];
+    return next === '/records' && direction === -1 && hasRecordTabs ? '/records?tab=charges' : next;
+  };
+  const tabRoute = path + (path === '/records' && location.search === '?tab=trips' ? '' : location.search);
+  const tabSwipe = useTabSwipe(body, tabRoute, JSON.stringify([homeKey, m.theme, m.themeAccent, hasRecordTabs]),
+    [neighbor(-1), neighbor(1)], next => navigate(next, { replace: true }));
   const swipeBack = tab < 0;
   useSwipeBack(screen, body, path + location.search, JSON.stringify([homeKey, m.theme]), swipeBack);
   const expiredAccount = m.expired ? 'cloud' :
