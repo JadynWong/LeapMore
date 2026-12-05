@@ -115,7 +115,7 @@ final class LeapBridgeViewController: CAPBridgeViewController, UIGestureRecogniz
 final class LeapGlassPrototypePlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "LeapGlassPrototypePlugin"
     let jsName = "LeapGlassPrototype"
-    let pluginMethods = [CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise)]
 
     @objc func update(_ call: CAPPluginCall) {
         DispatchQueue.main.async { [weak self] in
