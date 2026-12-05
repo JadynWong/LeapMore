@@ -1,14 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
-const excluded = 'a, button, input, select, textarea, label, [role="button"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit';
-
-export function supportsSwipeBack(path: string) {
-  return path === '/mine/appearance' || /^\/charges\/[^/]+$/.test(path);
-}
+const excluded = 'a, button, input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .appearance-controls, .trip-metrics-handle';
+const modalOpen = () => !!document.querySelector('dialog[open]');
 
 export function visibleBackLink(root: ParentNode = document) {
-  if (document.hidden || document.querySelector('dialog[open]')) return;
+  if (document.hidden || modalOpen()) return;
   const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-page-back]')).filter(link =>
     !link.closest('[hidden], [inert], [aria-hidden="true"]') && link.getClientRects().length > 0
     && getComputedStyle(link).visibility === 'visible');
@@ -46,13 +43,11 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
     }
 
     function capture(event: MouseEvent) {
-      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !(event.target instanceof Element) || modalOpen()) return;
       const link = event.target.closest<HTMLAnchorElement>('a[href^="#/"]');
-      if (!link || link.target || link.hasAttribute('download')) return;
+      if (!link || link.target || link.hasAttribute('download') || link.hasAttribute('data-page-back')) return;
       const href = link.hash;
-      const isSource = route === '/mine' && href === '#/mine/appearance'
-        || route === '/records?tab=charges' && /^#\/charges\/[^/]+$/.test(href);
-      if (!isSource || reduced.matches) return;
+      if (href === '#' + route || reduced.matches) return;
       // A DOM snapshot avoids mounting a second copy of a data-driven route.
       const page = root.cloneNode(true) as HTMLElement;
       page.querySelectorAll('dialog, iframe, video, .app-toast, .swipe-back-snapshot, .vehicle-surfaces[hidden], .energy-screen[hidden]').forEach(node => node.remove());
@@ -62,30 +57,33 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
       snapshot.current = { page, scrollTop: front.scrollTop, from: '#' + route, to: href, scope };
     }
 
-    function start(event: PointerEvent) {
-      if (!enabled || settling || event.pointerType !== 'touch') return;
-      if (!event.isPrimary) { reset(); return; }
+    function start(event: TouchEvent) {
+      if (event.touches.length !== 1) { reset(); return; }
+      if (settling) return;
       if (!(event.target instanceof Element) || event.target.closest(excluded)) return;
+      const point = event.touches[0];
       const bounds = front.getBoundingClientRect();
       // Leave the system/legacy edge recognizers room to work independently.
-      if (event.clientX - bounds.left < 32 || bounds.right - event.clientX < 32) return;
+      if (point.clientX - bounds.left < 32 || bounds.right - point.clientX < 32) return;
       const link = visibleBackLink(root);
       const href = link?.getAttribute('href');
-      if (link && href) drag = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, width: bounds.width, active: false, link, href };
+      if (link && href) drag = { id: point.identifier, x: point.clientX, y: point.clientY, dx: 0, width: bounds.width, active: false, link, href };
     }
 
     function canReturn(gesture: Drag) {
       return visibleBackLink(root) === gesture.link && gesture.link.getAttribute('href') === gesture.href;
     }
 
-    function move(event: PointerEvent) {
-      if (!drag || event.pointerId !== drag.id) return;
-      const dx = event.clientX - drag.x, dy = Math.abs(event.clientY - drag.y);
+    function move(event: TouchEvent) {
+      if (!drag) return;
+      if (event.touches.length !== 1 || modalOpen()) { reset(); return; }
+      const point = event.touches[0];
+      if (point.identifier !== drag.id) return;
+      const dx = point.clientX - drag.x, dy = Math.abs(point.clientY - drag.y);
       if (!drag.active) {
         if (Math.max(Math.abs(dx), dy) < 12) return;
-        if (dx < dy * 1.5 || dx < 12 || !canReturn(drag)) { reset(); return; }
+        if (dx < dy * 1.5 || dx < 12 || !event.cancelable || !canReturn(drag)) { reset(); return; }
         drag.active = true;
-        front.setPointerCapture(event.pointerId);
         const saved = snapshot.current;
         if (!reduced.matches && saved?.from === drag.href) {
           preview = saved.page;
@@ -94,17 +92,19 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
           root.classList.add('swipe-back-previewing');
         }
       }
+      if (event.cancelable) event.preventDefault();
       drag.dx = Math.max(0, Math.min(dx, drag.width));
       if (preview) front.style.transform = `translateX(${drag.dx}px)`;
     }
 
-    function finish(event: PointerEvent) {
-      if (!drag || event.pointerId !== drag.id) return;
-      if (event.type === 'lostpointercapture' && event.target !== front) return;
+    function finish(event: TouchEvent) {
+      if (!drag) return;
       const ended = drag;
       drag = undefined;
-      const commit = event.type === 'pointerup' && ended.active && canReturn(ended)
-        && ended.dx >= Math.min(112, ended.width * .28);
+      const point = Array.from(event.changedTouches).find(touch => touch.identifier === ended.id);
+      const dx = point ? point.clientX - ended.x : 0;
+      const commit = event.type === 'touchend' && !!point && ended.active && canReturn(ended)
+        && dx >= Math.min(112, ended.width * .28) && dx >= Math.abs(point.clientY - ended.y) * 1.5;
       if (!preview) { if (commit) ended.link.click(); return; }
       settling = true;
       animation = front.animate([
@@ -120,21 +120,24 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
 
     const onVisibilityChange = () => { if (document.hidden) reset(); };
     root.addEventListener('click', capture, true);
-    front.addEventListener('pointerdown', start);
-    front.addEventListener('pointermove', move);
-    front.addEventListener('pointerup', finish);
-    front.addEventListener('pointercancel', finish);
-    front.addEventListener('lostpointercapture', finish);
+    const observer = enabled ? new MutationObserver(() => { if ((drag || settling) && modalOpen()) reset(); }) : undefined;
+    observer?.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    if (enabled) {
+      front.addEventListener('touchstart', start, { passive: true });
+      front.addEventListener('touchmove', move, { passive: false });
+      front.addEventListener('touchend', finish, { passive: true });
+      front.addEventListener('touchcancel', finish, { passive: true });
+    }
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', reset);
     return () => {
       reset();
+      observer?.disconnect();
       root.removeEventListener('click', capture, true);
-      front.removeEventListener('pointerdown', start);
-      front.removeEventListener('pointermove', move);
-      front.removeEventListener('pointerup', finish);
-      front.removeEventListener('pointercancel', finish);
-      front.removeEventListener('lostpointercapture', finish);
+      front.removeEventListener('touchstart', start);
+      front.removeEventListener('touchmove', move);
+      front.removeEventListener('touchend', finish);
+      front.removeEventListener('touchcancel', finish);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', reset);
     };

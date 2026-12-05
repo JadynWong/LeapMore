@@ -21,7 +21,7 @@ import { ControlsProvider } from './features/vehicle/controls';
 import { useModelContext } from './features/context';
 import { SlidingSelector } from './ui/SlidingSelector';
 import { usePageScroll } from './ui/usePageScroll';
-import { supportsSwipeBack, useSwipeBack } from './ui/useSwipeBack';
+import { useSwipeBack } from './ui/useSwipeBack';
 import { useTabSwipe } from './ui/useTabSwipe';
 import { Icon } from './ui/Icon';
 import { Sheet, SheetButtons, useIosEdgeBack } from './ui/components';
@@ -135,7 +135,7 @@ function Screen() {
   const authRoutes = ['/welcome', '/login', '/subaccount', '/ha'];
   const publicRoutes = [...authRoutes, '/vehicle-access', '/states'];
   const main = m.booted && !m.expired && m.vehicle && tab >= 0;
-  const tabSwipe = useTabSwipe(path + location.search, !!main, direction => {
+  const tabSwipe = useTabSwipe(body, path + location.search, !!main, direction => {
     const hasRecordTabs = m.canSee('mileage');
     const onCharges = new URLSearchParams(location.search).get('tab') === 'charges';
     if (path === '/records' && hasRecordTabs && (direction === 1 ? !onCharges : onCharges)) {
@@ -149,7 +149,7 @@ function Screen() {
   const atAppearance = path === '/appearance';
   const diagnosticViewer = path === '/states' && new URLSearchParams(location.search).get('check') === '3d';
   const homeKey = m.booted && !m.expired && m.mode && m.vehicle ? JSON.stringify([m.mode, m.cloudKey, m.vehicle.id]) : '';
-  const swipeBack = supportsSwipeBack(path);
+  const swipeBack = tab < 0;
   useSwipeBack(screen, body, path + location.search, JSON.stringify([homeKey, m.theme]), swipeBack);
   const expiredAccount = m.expired ? 'cloud' :
     m.ha.connected && m.ha.expired && (m.mode === 'ha' || m.mode === 'cloud' && m.usesHA) ? 'ha' : null;

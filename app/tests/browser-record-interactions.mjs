@@ -42,6 +42,35 @@ try {
   for (const path of ['/records', '/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
   for (const path of ['/energy', '/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
   assert.equal(await b.run('history.length'), beforeTabSwipes, 'Root swipe chain does not add history entries');
+  const refreshPoint = await b.run(`(() => {
+    const button = document.querySelector('.hero-refresh');
+    window.refreshClicks = 0;
+    button.addEventListener('click', () => window.refreshClicks++);
+    const r = button.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await swipe(refreshPoint, { x: refreshPoint.x - 150, y: refreshPoint.y });
+  await wait(200);
+  assert.equal(await b.run('location.hash'), '#/records', 'A horizontal drag starting on the vehicle refresh button switches pages');
+  assert.equal(await b.run('window.refreshClicks'), 0, 'A swipe does not activate the button it started on');
+  await route('/mine');
+  const claimedMove = await b.run(`(() => {
+    const target = document.querySelector('.settings-page');
+    const fire = (type, clientX) => {
+      const point = new Touch({ identifier: 7, target, clientX, clientY: 180 });
+      return target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true,
+        touches: type === 'touchend' ? [] : [point], changedTouches: [point] }));
+    };
+    fire('touchstart', 100);
+    target.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch' }));
+    const claimed = !fire('touchmove', 170);
+    fire('touchend', 245);
+    return claimed;
+  })()`);
+  assert.equal(claimedMove, true, 'Horizontal touchmove is claimed even when the pointer stream is cancelled');
+  await wait(200);
+  assert.equal(await b.run('location.hash'), '#/energy', 'A complete touch swipe survives pointer cancellation');
+  await route('/home');
   await b.run(`document.querySelector('.hero-title .name-btn').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   assert.equal(await b.run(`getComputedStyle(document.querySelector('input[aria-label="车辆昵称"]')).userSelect`), 'text');
   await b.run('document.activeElement.blur()');
@@ -273,6 +302,16 @@ try {
   await route('/trips/demo-trip-1');
   assert.equal(await b.run("document.querySelector('.trip-metrics-handle').getAttribute('aria-expanded')"),'true');
   assert.equal(await b.run("document.querySelector('.amap-trip').style.getPropertyValue('--map-control-opacity')"),'0.52');
+  const plot = await b.run(`(() => {
+    const timeline = document.querySelector('.sample-timeline');
+    timeline.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    timeline.scrollIntoView({ block: 'center' });
+    const { left, top, width, height } = timeline.getBoundingClientRect();
+    return { x: left + width * .25, y: top + height / 2, distance: width * .5 };
+  })()`);
+  await swipe({ x: plot.x, y: plot.y }, { x: plot.x + plot.distance, y: plot.y });
+  assert.equal(await b.run('location.hash'), '#/trips/demo-trip-1', 'Scrubbing a secondary-page chart does not go back');
+  assert.ok(await b.run(`Number(document.querySelector('.sample-timeline').getAttribute('aria-valuenow')) > 1`), 'The chart still receives its horizontal drag');
   for (const path of ['/records?tab=charges','/charges/demo-charge-0']) {
     await route(path);
     assert.ok(await b.run("document.querySelector('.charge-info').firstElementChild.matches('dl') && !document.querySelector('.charge-info .pill')"));

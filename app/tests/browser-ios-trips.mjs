@@ -259,6 +259,13 @@ try {
   assert.equal(await b.run('location.hash'), '#/mine/appearance');
   await touch('touchEnd');
   await until('location.hash === "#/mine" && !document.querySelector(".swipe-back-snapshot")');
+  await until(`!!document.querySelector('a[href="#/mine/experiments"]')`);
+  await b.click('a[href="#/mine/experiments"]');
+  await until('location.hash === "#/mine/experiments" && document.querySelector(".appbar .title")?.textContent === "实验功能"');
+  await dragFromTitle(145);
+  assert.equal(await b.run('!!document.querySelector(".swipe-back-snapshot .settings-page")'), true, 'A secondary page outside the pilot previews its actual back destination');
+  await touch('touchEnd');
+  await until('location.hash === "#/mine" && !document.querySelector(".swipe-back-snapshot")');
   const detailRoute = '/charges/edge-back-fixture';
   const chargeBack = '.appbar a[aria-label="返回"][href="#/records?tab=charges"]';
   await route(detailRoute); await until(`!!document.querySelector('${chargeBack}')`);
@@ -270,6 +277,9 @@ try {
   await until('window.edgeBackEnabled === true');
   await b.run('const edgeBackDialog = document.body.appendChild(document.createElement("dialog")); edgeBackDialog.showModal()');
   await until('window.edgeBackEnabled === false');
+  await dragFromTitle(145);
+  await touch('touchEnd');
+  assert.equal(await b.run('location.hash'), '#' + detailRoute, 'Content swipe leaves an open modal in place');
   await edgeBack();
   assert.equal(await b.run('location.hash'), '#' + detailRoute, 'Edge back leaves an open modal in place');
   assert.equal(await b.run('edgeBackDialog.open'), true);
@@ -480,5 +490,5 @@ try {
   await b.click('.trip-row'); await until('document.querySelector(".trip-info")?.innerText.includes("14.0")');
   assert.equal(await b.run('location.hash'), detailHash);
   assert.deepEqual(b.errors,[]);
-  console.log('通过：一级标签页无返回、外观跟手预览与取消、充电列表预览及直接打开降级、行程与充电同步、在途交接、同车零额外车况请求、换车隔离、停止恢复、中断续录及平台隔离');
+  console.log('通过：一级标签页无返回、二级页跟手预览与取消、直接打开降级、弹层阻止内容区及左缘返回、行程与充电同步、在途交接、同车零额外车况请求、换车隔离、停止恢复、中断续录及平台隔离');
 } finally { await b.close(); }
