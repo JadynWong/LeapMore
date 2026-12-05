@@ -91,6 +91,16 @@ button:disabled { cursor: default; }
   }
 }
 .tabbar .tab, .hero-actions .circ { -webkit-tap-highlight-color: transparent; }
+.glass-prototype {
+  position: absolute; z-index: 21; left: 50%; bottom: calc(82px + var(--safe-bottom));
+  transform: translateX(-50%); width: min(248px, 80%); pointer-events: none;
+}
+.glass-prototype-controls { display: flex; justify-content: center; gap: 6px; margin-bottom: 6px; }
+.glass-prototype-controls button {
+  pointer-events: auto; min-height: 44px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--card); padding-inline: 12px; font-size: 12px;
+}
+.glass-prototype .glass-prototype-sample { position: relative; inset: auto; height: 58px; }
 .app-dialog.scrim { position: fixed; inset: 0; margin: 0 auto; border: 0; padding: 0; width: min(100vw, 460px); max-width: none; height: var(--app-height); max-height: none; background: transparent; color: var(--text); }
 .app-dialog:not([open]) { display: none; }
 .app-dialog::backdrop { background: rgba(10, 20, 28, .42); }

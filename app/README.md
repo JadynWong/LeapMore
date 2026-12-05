@@ -35,6 +35,8 @@ cd android
 
 使用 SideStore 导入 IPA 时选择「Keep App Extensions」，让主应用和小组件一起重签。安装后打开 LeapMore 同步一次车况，再添加小组件。使用 LiveContainer 可导入同一文件运行主应用，容器内的小组件无法注册到系统桌面。[LiveContainer 官方说明](https://github.com/LiveContainer/livecontainer.github.io/blob/main/docs/faq.md)
 
+测试 iOS 26 原生玻璃时，手动运行「iOS IPA」并勾选 `glass_prototype`，或在 macOS 上执行 `VITE_IOS_GLASS_PROTOTYPE=1 pnpm package:ios`。安装后进入「我的 → 实验功能 → 原生玻璃原型」，开启后返回底部导航页面，在导航栏上方的样片中切换 CSS 毛玻璃、原生玻璃和原生透明玻璃。观察背景有文字或图案时的滚动与横滑；正式导航栏不受影响。
+
 ## 鸿蒙
 
 准备 DevEco Studio、支持 API 26 的 HarmonyOS SDK 和 [OpenSSL 3.5.4 官方源码包](https://github.com/openssl/openssl/releases/tag/openssl-3.5.4)。在 `app/` 执行以下命令生成 arm64 与 x86_64 两种架构的库；脚本会先校验源码包的 SHA-256。库输出目录须为新目录，已有构建可复用。

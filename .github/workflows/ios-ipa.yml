@@ -2,6 +2,11 @@ name: iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      glass_prototype:
+        description: Include the iOS 26 glass comparison prototype
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -26,6 +31,8 @@ jobs:
           pnpm install --frozen-lockfile
           gem install --user-install xcodeproj --no-document
       - run: pnpm package:ios
+        env:
+          VITE_IOS_GLASS_PROTOTYPE: ${{ inputs.glass_prototype && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         with:
           name: LeapMore-iOS

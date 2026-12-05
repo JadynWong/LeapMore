@@ -15,6 +15,8 @@ final class LeapBridgeViewController: CAPBridgeViewController, UIGestureRecogniz
 
     private enum EdgeBackPhase: String { case began, moved, committed, cancelled }
     private var lastEdgeBackUpdate: TimeInterval = 0
+    private var glassPrototypeView: UIVisualEffectView?
+    private var glassPrototypeIsClear = false
 
     private lazy var edgeBack: UIScreenEdgePanGestureRecognizer = {
         let recognizer = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeBack(_:)))
@@ -34,13 +36,44 @@ final class LeapBridgeViewController: CAPBridgeViewController, UIGestureRecogniz
         bridge?.registerPluginInstance(LeapSettingsPlugin())
         bridge?.registerPluginInstance(LeapCheckInPlugin())
         bridge?.registerPluginInstance(LeapRecorderPlugin())
-        if #available(iOS 26.0, *) { bridge?.registerPluginInstance(LeapTripPlugin()) }
+        if #available(iOS 26.0, *) {
+            bridge?.registerPluginInstance(LeapTripPlugin())
+            bridge?.registerPluginInstance(LeapGlassPrototypePlugin())
+        }
 
         webView?.addGestureRecognizer(edgeBack)
     }
 
     fileprivate func setEdgeBackEnabled(_ enabled: Bool) {
         edgeBack.isEnabled = enabled
+    }
+
+    @available(iOS 26.0, *)
+    fileprivate func showGlassPrototype(frame: CGRect, viewportWidth: CGFloat, clear: Bool, dark: Bool) -> Bool {
+        guard let webView, webView.bounds.width > 0 else { return false }
+        let scale = webView.bounds.width / viewportWidth
+        let rect = CGRect(x: frame.minX * scale, y: frame.minY * scale,
+                          width: frame.width * scale, height: frame.height * scale)
+        let glass = glassPrototypeView ?? UIVisualEffectView()
+        if glass.superview !== webView {
+            glass.isUserInteractionEnabled = false
+            glass.accessibilityElementsHidden = true
+            glass.cornerConfiguration = .capsule()
+            webView.addSubview(glass)
+        }
+        if glass.effect == nil || glassPrototypeIsClear != clear {
+            glass.effect = UIGlassEffect(style: clear ? .clear : .regular)
+            glassPrototypeIsClear = clear
+        }
+        glass.overrideUserInterfaceStyle = dark ? .dark : .light
+        glass.frame = rect
+        glassPrototypeView = glass
+        return true
+    }
+
+    fileprivate func hideGlassPrototype() {
+        glassPrototypeView?.removeFromSuperview()
+        glassPrototypeView = nil
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -74,6 +107,41 @@ final class LeapBridgeViewController: CAPBridgeViewController, UIGestureRecogniz
         }
         let distance = Int(max(0, translation.x).rounded())
         bridge?.triggerWindowJSEvent(eventName: "leapmore:edgeback", data: "{\"edgePhase\":\"\(phase.rawValue)\",\"distance\":\(distance)}")
+    }
+}
+
+@available(iOS 26.0, *)
+@objc(LeapGlassPrototypePlugin)
+final class LeapGlassPrototypePlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "LeapGlassPrototypePlugin"
+    let jsName = "LeapGlassPrototype"
+    let pluginMethods = [CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise)]
+
+    @objc func update(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let controller = self?.bridge?.viewController as? LeapBridgeViewController else {
+                call.reject("无法找到 iOS 页面容器")
+                return
+            }
+            guard call.getBool("visible") == true else {
+                controller.hideGlassPrototype()
+                call.resolve()
+                return
+            }
+            guard let x = call.getDouble("x"), let y = call.getDouble("y"),
+                  let width = call.getDouble("width"), let height = call.getDouble("height"),
+                  let viewportWidth = call.getDouble("viewportWidth"),
+                  [x, y, width, height, viewportWidth].allSatisfy({ $0.isFinite }),
+                  width > 0, height > 0, viewportWidth > 0,
+                  controller.showGlassPrototype(frame: CGRect(x: x, y: y, width: width, height: height),
+                      viewportWidth: CGFloat(viewportWidth), clear: call.getBool("clear") == true,
+                      dark: call.getBool("dark") == true) else {
+                controller.hideGlassPrototype()
+                call.reject("无法显示原生玻璃样片")
+                return
+            }
+            call.resolve()
+        }
     }
 }
 
