@@ -260,6 +260,7 @@ button.vcard { appearance: none; font: inherit; text-align: left; color: inherit
 .location-summary p { margin: 4px 0 0; }
 .loc-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .location-summary .pill, .location-favorites .row .v { flex: none; white-space: nowrap; }
+.location-favorites { touch-action: pan-y; touch-action: pan-y pinch-zoom; }
 .location-favorites .row .t { overflow-wrap: anywhere; }
 .location-page .hint .link { margin-inline-start: 4px; }
 .favorite-edit-row { min-width: 0; }

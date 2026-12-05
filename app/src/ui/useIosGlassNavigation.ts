@@ -6,8 +6,8 @@ const name = 'LeapGlassNavigation';
 const bridge = registerPlugin<{
   update(options: { visible: false } | {
     visible: true; x: number; y: number; width: number; height: number; viewportWidth: number;
-    dark: boolean; iconMasks?: string[]; iconFrames: number[]; indicatorFrame: number[]; focusFrame?: number[];
-    selected: number;
+    dark: boolean; iconMasks?: string[]; iconFrames: number[]; lensFrame: number[]; focusFrame?: number[];
+    selected: number; highlighted: number; moving: boolean; reduceMotion: boolean;
   }): Promise<void>;
 }>(name);
 
@@ -54,6 +54,7 @@ export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, ena
     if (icons.length !== 4) return;
     const viewport = window.visualViewport;
     const media = ['(prefers-reduced-transparency: reduce)', '(prefers-contrast: more)', '(forced-colors: active)'].map(query => matchMedia(query));
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0, revision = 0;
     let previous = '';
     let active = true, pending = false, visible = false, pageHidden = false;
@@ -88,11 +89,15 @@ export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, ena
         return [bounds.left - rect.left, bounds.top - rect.top, bounds.width, bounds.height];
       };
       const focused = buttons.find(button => button.matches(':focus-visible'));
+      const lensTraveling = indicator.getAnimations().some(animation => animation.playState === 'running' || animation.pending);
       const options = {
         visible: true as const, x: rect.left - (viewport?.offsetLeft ?? 0), y: top,
         width: rect.width, height: rect.height, viewportWidth: viewport?.width ?? window.innerWidth,
-        indicatorFrame: relativeFrame(indicator), iconFrames: icons.flatMap(relativeFrame),
+        lensFrame: relativeFrame(indicator), iconFrames: icons.flatMap(relativeFrame),
         selected: buttons.findIndex(button => button.getAttribute('aria-current') === 'page'),
+        highlighted: buttons.findIndex(button => button.dataset.highlighted === 'true'),
+        moving: bar.hasAttribute('data-dragging') || screen.classList.contains('tab-swipe-dragging') || lensTraveling,
+        reduceMotion: reduceMotion.matches,
         focusFrame: focused && relativeFrame(focused), dark,
       };
       const key = JSON.stringify(options);
@@ -135,6 +140,7 @@ export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, ena
     viewport?.addEventListener('resize', schedule);
     viewport?.addEventListener('scroll', schedule);
     media.forEach(list => list.addEventListener('change', schedule));
+    reduceMotion.addEventListener('change', schedule);
     void Promise.all(icons.map(iconMask)).then(result => {
       masks = result;
       schedule();
@@ -153,6 +159,7 @@ export function useIosGlassNavigation(navigation: RefObject<HTMLDivElement>, ena
       viewport?.removeEventListener('resize', schedule);
       viewport?.removeEventListener('scroll', schedule);
       media.forEach(list => list.removeEventListener('change', schedule));
+      reduceMotion.removeEventListener('change', schedule);
       hide();
     };
   }, [navigation, enabled, dark]);

@@ -13,7 +13,7 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func update(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             guard call.getBool("visible") == true else {
-                self.navigation?.isHidden = true
+                self.navigation?.hide()
                 call.resolve()
                 return
             }
@@ -21,12 +21,13 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
                   let x = call.getDouble("x"), let y = call.getDouble("y"),
                   let width = call.getDouble("width"), let height = call.getDouble("height"),
                   let viewportWidth = call.getDouble("viewportWidth"),
-                  let indicator = call.getArray("indicatorFrame", Double.self), indicator.count == 4,
+                  let lens = call.getArray("lensFrame", Double.self), lens.count == 4,
                   let iconFrames = call.getArray("iconFrames", Double.self), iconFrames.count == 16,
                   let selected = call.getInt("selected"), (0..<4).contains(selected),
-                  ([x, y, width, height, viewportWidth] + indicator + iconFrames).allSatisfy({ $0.isFinite }),
+                  let highlighted = call.getInt("highlighted"), (0..<4).contains(highlighted),
+                  ([x, y, width, height, viewportWidth] + lens + iconFrames).allSatisfy({ $0.isFinite }),
                   width > 0, height > 0, viewportWidth > 0 else {
-                self.navigation?.isHidden = true
+                self.navigation?.hide()
                 call.reject("无法同步 iOS 原生导航栏")
                 return
             }
@@ -34,7 +35,7 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
             if let masks = call.getArray("iconMasks", String.self) {
                 let images = masks.compactMap { mask in Data(base64Encoded: mask).flatMap { UIImage(data: $0) } }
                 guard masks.count == 4, images.count == 4 else {
-                    self.navigation?.isHidden = true
+                    self.navigation?.hide()
                     call.reject("无法读取导航图标")
                     return
                 }
@@ -54,8 +55,10 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
             navigation.frame = CGRect(x: CGFloat(x) * scale, y: CGFloat(y) * scale,
                                       width: CGFloat(width) * scale, height: CGFloat(height) * scale)
             navigation.overrideUserInterfaceStyle = dark ? .dark : .light
-            navigation.update(indicatorFrame: frame(indicator), iconFrames: (0..<4).map { frame(iconFrames, at: $0 * 4) },
-                              selected: selected, dark: dark,
+            navigation.update(lens: frame(lens), iconFrames: (0..<4).map { frame(iconFrames, at: $0 * 4) },
+                              selected: selected, highlighted: highlighted, dark: dark,
+                              moving: call.getBool("moving") == true,
+                              reduceMotion: call.getBool("reduceMotion") == true,
                               focused: focus.flatMap { $0.count == 4 && $0.allSatisfy { $0.isFinite } ? frame($0) : nil })
             if navigation.superview !== webView { webView.addSubview(navigation) }
             navigation.isHidden = false
@@ -68,8 +71,15 @@ final class LeapGlassNavigationPlugin: CAPPlugin, CAPBridgedPlugin {
 @available(iOS 26.0, *)
 private final class GlassNavigationView: UIVisualEffectView {
     private let indicator = UIView()
+    private let lensEffect = UIVisualEffectView(effect: UIGlassEffect(style: .clear))
+    private let lensShade = UIView()
     private let icons = (0..<4).map { _ in UIImageView() }
+    private let lensForeground = UIView()
+    private let lensMask = UIView()
+    private let lensIcons = (0..<4).map { _ in UIImageView() }
     private let focus = UIView()
+    private var lensLifted = false
+    private var lensInFront = false
     var hasIcons: Bool { icons.allSatisfy { $0.image != nil } }
 
     init(glassEffect: UIGlassEffect) {
@@ -78,19 +88,47 @@ private final class GlassNavigationView: UIVisualEffectView {
         // The web buttons remain the only hit targets and accessibility elements.
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
+        lensEffect.cornerConfiguration = .capsule()
+        lensShade.backgroundColor = .black
+        pin(lensShade, to: lensEffect.contentView)
+        pin(lensEffect, to: indicator)
         focus.layer.borderWidth = 2
         contentView.addSubview(indicator)
         for icon in icons {
             icon.contentMode = .scaleAspectFit
             contentView.addSubview(icon)
         }
+        // Redraw the original glyphs above the moving glass, clipped to its face.
+        lensForeground.alpha = 0
+        lensMask.backgroundColor = .black
+        lensForeground.mask = lensMask
+        for icon in lensIcons {
+            icon.contentMode = .scaleAspectFit
+            lensForeground.addSubview(icon)
+        }
+        contentView.addSubview(lensForeground)
         contentView.addSubview(focus)
     }
 
     required init?(coder: NSCoder) { return nil }
 
+    private func pin(_ view: UIView, to parent: UIView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        parent.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            view.topAnchor.constraint(equalTo: parent.topAnchor),
+            view.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+        ])
+    }
+
     func setIcons(_ images: [UIImage]) {
-        for (icon, image) in zip(icons, images) { icon.image = image.withRenderingMode(.alwaysTemplate) }
+        for index in icons.indices {
+            let image = images[index].withRenderingMode(.alwaysTemplate)
+            icons[index].image = image
+            lensIcons[index].image = image
+        }
     }
 
     private func color(_ hex: Int, alpha: CGFloat = 1) -> UIColor {
@@ -98,10 +136,61 @@ private final class GlassNavigationView: UIVisualEffectView {
                 blue: CGFloat(hex & 255) / 255, alpha: alpha)
     }
 
-    func update(indicatorFrame: CGRect, iconFrames: [CGRect], selected: Int, dark: Bool, focused: CGRect?) {
-        indicator.frame = indicatorFrame
-        indicator.layer.cornerRadius = indicatorFrame.height / 2
-        indicator.backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.12 : 0.08)
+    private func setLensInFront(_ inFront: Bool) {
+        guard lensInFront != inFront else { return }
+        lensInFront = inFront
+        contentView.insertSubview(indicator, belowSubview: inFront ? lensForeground : icons[0])
+    }
+
+    func hide() {
+        isHidden = true
+        resetLensLift()
+    }
+
+    private func resetLensLift() {
+        lensLifted = false
+        for view in [lensEffect, lensShade, lensMask, lensForeground] { view.layer.removeAllAnimations() }
+        lensEffect.transform = .identity
+        lensMask.transform = .identity
+        lensForeground.alpha = 0
+        setLensInFront(false)
+    }
+
+    private func updateLensLift(moving: Bool, reduceMotion: Bool, dark: Bool) {
+        let restingShade: CGFloat = dark ? 0.28 : 0.08
+        if reduceMotion || UIAccessibility.isReduceMotionEnabled {
+            resetLensLift()
+            lensShade.alpha = restingShade
+            return
+        }
+        guard lensLifted != moving else {
+            if !moving { lensShade.alpha = restingShade }
+            return
+        }
+        lensLifted = moving
+        if moving { setLensInFront(true) }
+        UIView.animate(withDuration: moving ? 0.12 : 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            let transform = moving ? CGAffineTransform(scaleX: 1.18, y: 1.18) : .identity
+            self.lensEffect.transform = transform
+            self.lensMask.transform = transform
+            self.lensForeground.alpha = moving ? 1 : 0
+            self.lensShade.alpha = moving ? 0 : restingShade
+        } completion: { finished in
+            if finished && !self.lensLifted { self.setLensInFront(false) }
+        }
+    }
+
+    func update(lens: CGRect, iconFrames: [CGRect], selected: Int, highlighted: Int, dark: Bool,
+                moving: Bool, reduceMotion: Bool, focused: CGRect?) {
+        indicator.frame = lens
+        lensShade.layer.cornerRadius = lens.height / 2
+        lensForeground.frame = bounds
+        let face = lens.insetBy(dx: 1, dy: 1)
+        lensMask.bounds = CGRect(origin: .zero, size: face.size)
+        lensMask.center = CGPoint(x: face.midX, y: face.midY)
+        lensMask.layer.cornerRadius = face.height / 2
+        updateLensLift(moving: moving, reduceMotion: reduceMotion, dark: dark)
         if let focused {
             focus.isHidden = false
             focus.frame = focused
@@ -114,6 +203,8 @@ private final class GlassNavigationView: UIVisualEffectView {
             let tint = index == selected ? color(dark ? 0x8bc9ec : 0x176b9b) : color(dark ? 0xc0cad2 : 0x53616e)
             icons[index].tintColor = tint
             icons[index].frame = iconFrames[index]
+            lensIcons[index].tintColor = index == highlighted ? color(dark ? 0xb4cad8 : 0x476779) : tint
+            lensIcons[index].frame = iconFrames[index]
         }
     }
 }

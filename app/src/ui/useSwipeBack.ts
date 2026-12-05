@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import { capturePage } from './pageSnapshot';
 
-const excluded = 'a, button, input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .paint-picker, .wrap-editor, .trip-metrics-handle';
+const excluded = 'a, button:not(.location-favorites button), input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .paint-picker, .wrap-editor, .trip-metrics-handle';
 const modalOpen = () => !!document.querySelector('dialog[open]');
 
 export function visibleBackLink(root: ParentNode = document) {
