@@ -22,7 +22,7 @@ export function installGestureDiagnostics() {
     const translated = computed?.getPropertyValue('translate') || '-';
     if (inline !== '-' || translated !== 'none' && translated !== '-') motion = `${inline} / ${translated}`;
     badge.textContent = [
-      `Gesture D1 | translate:${CSS.supports('translate', '1px') ? 'yes' : 'no'} | reduce:${matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off'}`,
+      `Gesture D1 ${__LEAPMORE_COMMIT__ || 'local'} | translate:${CSS.supports('translate', '1px') ? 'yes' : 'no'} | reduce:${matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off'}`,
       `${dialog ? 'Sheet' : 'Page'} ${dialog?.querySelector('.sheet-swipe-handle') ? 'handle=yes' : ''} | last shift: ${motion}`,
       ...lines.values(),
     ].join('\n');
