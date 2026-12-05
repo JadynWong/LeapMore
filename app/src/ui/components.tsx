@@ -32,7 +32,6 @@ export function useIosEdgeBack() {
       enabled = next;
       void nativeSettings.setEdgeBackEnabled({ enabled: next }).catch(() => {});
     };
-    const back = () => visibleBackLink()?.click();
     const observer = new MutationObserver(sync);
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
@@ -40,13 +39,11 @@ export function useIosEdgeBack() {
     });
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('resize', sync);
-    window.addEventListener('leapmore:edgeback', back);
     sync();
     return () => {
       observer.disconnect();
       document.removeEventListener('visibilitychange', sync);
       window.removeEventListener('resize', sync);
-      window.removeEventListener('leapmore:edgeback', back);
       if (enabled) void nativeSettings.setEdgeBackEnabled({ enabled: false }).catch(() => {});
     };
   }, []);

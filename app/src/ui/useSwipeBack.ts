@@ -1,7 +1,8 @@
+import { Capacitor } from '@capacitor/core';
 import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
-const excluded = 'a, button, input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .appearance-controls, .trip-metrics-handle';
+const excluded = 'a, button, input, select, textarea, label, dialog, [role="button"], [role="slider"], [contenteditable], [data-no-swipe-back], .amap-view, .sample-timeline, .energy-plot, .model-orbit, .paint-picker, .wrap-editor, .trip-metrics-handle';
 const modalOpen = () => !!document.querySelector('dialog[open]');
 
 export function visibleBackLink(root: ParentNode = document) {
@@ -13,7 +14,8 @@ export function visibleBackLink(root: ParentNode = document) {
 }
 
 type Snapshot = { page: HTMLElement; scrollTop: number; from: string; to: string; scope: string };
-type Drag = { id: number; x: number; y: number; dx: number; width: number; active: boolean; link: HTMLAnchorElement; href: string };
+type TouchOrigin = { id: number; x: number; y: number };
+type Drag = { touch?: TouchOrigin; dx: number; width: number; active: boolean; link: HTMLAnchorElement; href: string };
 
 export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<HTMLDivElement>, route: string, scope: string, enabled: boolean) {
   const snapshot = useRef<Snapshot>();
@@ -57,54 +59,62 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
       snapshot.current = { page, scrollTop: front.scrollTop, from: '#' + route, to: href, scope };
     }
 
+    function begin(touch?: TouchOrigin) {
+      if (drag || settling) return;
+      const link = visibleBackLink(root);
+      const href = link?.getAttribute('href');
+      if (link && href) drag = { touch, dx: 0, width: front.clientWidth, active: false, link, href };
+      return drag;
+    }
+
     function start(event: TouchEvent) {
-      if (event.touches.length !== 1) { reset(); return; }
-      if (settling) return;
+      if (event.touches.length !== 1) { if (drag?.touch) reset(); return; }
       if (!(event.target instanceof Element) || event.target.closest(excluded)) return;
       const point = event.touches[0];
       const bounds = front.getBoundingClientRect();
       // Leave the system/legacy edge recognizers room to work independently.
       if (point.clientX - bounds.left < 32 || bounds.right - point.clientX < 32) return;
-      const link = visibleBackLink(root);
-      const href = link?.getAttribute('href');
-      if (link && href) drag = { id: point.identifier, x: point.clientX, y: point.clientY, dx: 0, width: bounds.width, active: false, link, href };
+      begin({ id: point.identifier, x: point.clientX, y: point.clientY });
     }
 
     function canReturn(gesture: Drag) {
       return visibleBackLink(root) === gesture.link && gesture.link.getAttribute('href') === gesture.href;
     }
 
-    function move(event: TouchEvent) {
-      if (!drag) return;
-      if (event.touches.length !== 1 || modalOpen()) { reset(); return; }
-      const point = event.touches[0];
-      if (point.identifier !== drag.id) return;
-      const dx = point.clientX - drag.x, dy = Math.abs(point.clientY - drag.y);
-      if (!drag.active) {
-        if (Math.max(Math.abs(dx), dy) < 12) return;
-        if (dx < dy * 1.5 || dx < 12 || !event.cancelable || !canReturn(drag)) { reset(); return; }
-        drag.active = true;
+    function update(gesture: Drag, dx: number) {
+      if (!gesture.active) {
+        if (!canReturn(gesture)) { reset(); return; }
+        gesture.active = true;
         const saved = snapshot.current;
-        if (!reduced.matches && saved?.from === drag.href) {
+        if (!reduced.matches && saved?.from === gesture.href) {
           preview = saved.page;
           root.append(preview);
           preview.querySelector<HTMLElement>('.app-view')?.scrollTo(0, saved.scrollTop);
           root.classList.add('swipe-back-previewing');
         }
       }
-      if (event.cancelable) event.preventDefault();
-      drag.dx = Math.max(0, Math.min(dx, drag.width));
-      if (preview) front.style.transform = `translateX(${drag.dx}px)`;
+      gesture.dx = Math.max(0, Math.min(dx, gesture.width));
+      if (preview) front.style.transform = `translateX(${gesture.dx}px)`;
     }
 
-    function finish(event: TouchEvent) {
-      if (!drag) return;
-      const ended = drag;
+    function move(event: TouchEvent) {
+      const gesture = drag, origin = gesture?.touch;
+      if (!gesture || !origin) return;
+      if (event.touches.length !== 1 || modalOpen()) { reset(); return; }
+      const point = event.touches[0];
+      if (point.identifier !== origin.id) return;
+      const dx = point.clientX - origin.x, dy = Math.abs(point.clientY - origin.y);
+      if (!gesture.active) {
+        if (Math.max(Math.abs(dx), dy) < 12) return;
+        if (dx < dy * 1.5 || dx < 12 || !event.cancelable || !canReturn(gesture)) { reset(); return; }
+      }
+      if (event.cancelable) event.preventDefault();
+      update(gesture, dx);
+    }
+
+    function complete(ended: Drag, shouldReturn: boolean) {
       drag = undefined;
-      const point = Array.from(event.changedTouches).find(touch => touch.identifier === ended.id);
-      const dx = point ? point.clientX - ended.x : 0;
-      const commit = event.type === 'touchend' && !!point && ended.active && canReturn(ended)
-        && dx >= Math.min(112, ended.width * .28) && dx >= Math.abs(point.clientY - ended.y) * 1.5;
+      const commit = shouldReturn && canReturn(ended);
       if (!preview) { if (commit) ended.link.click(); return; }
       settling = true;
       animation = front.animate([
@@ -118,11 +128,34 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
       };
     }
 
+    function finish(event: TouchEvent) {
+      const ended = drag, origin = ended?.touch;
+      if (!ended || !origin) return;
+      const point = Array.from(event.changedTouches).find(touch => touch.identifier === origin.id);
+      const dx = point ? point.clientX - origin.x : 0;
+      complete(ended, event.type === 'touchend' && !!point && ended.active
+        && dx >= Math.min(112, ended.width * .28) && dx >= Math.abs(point.clientY - origin.y) * 1.5);
+    }
+
+    function nativeEdge(event: Event) {
+      if (!('edgePhase' in event) || !('distance' in event)
+        || typeof event.distance !== 'number' || !Number.isFinite(event.distance)) return;
+      if (event.edgePhase === 'began') {
+        const gesture = begin();
+        if (gesture) update(gesture, event.distance);
+      } else if (drag && !drag.touch) {
+        if (!canReturn(drag)) { reset(); return; }
+        if (event.edgePhase === 'moved') update(drag, event.distance);
+        if (event.edgePhase === 'committed' || event.edgePhase === 'cancelled') complete(drag, event.edgePhase === 'committed');
+      }
+    }
+
     const onVisibilityChange = () => { if (document.hidden) reset(); };
     root.addEventListener('click', capture, true);
     const observer = enabled ? new MutationObserver(() => { if ((drag || settling) && modalOpen()) reset(); }) : undefined;
     observer?.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     if (enabled) {
+      if (Capacitor.getPlatform() === 'ios') window.addEventListener('leapmore:edgeback', nativeEdge);
       front.addEventListener('touchstart', start, { passive: true });
       front.addEventListener('touchmove', move, { passive: false });
       front.addEventListener('touchend', finish, { passive: true });
@@ -138,6 +171,7 @@ export function useSwipeBack(screen: RefObject<HTMLDivElement>, view: RefObject<
       front.removeEventListener('touchmove', move);
       front.removeEventListener('touchend', finish);
       front.removeEventListener('touchcancel', finish);
+      window.removeEventListener('leapmore:edgeback', nativeEdge);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', reset);
     };

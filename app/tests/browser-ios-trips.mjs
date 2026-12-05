@@ -232,7 +232,8 @@ try {
   await capture('trip-idle');
   const route = async path => { await b.run('location.hash=' + JSON.stringify(path)); };
   await route('/home'); await until(`!!document.querySelector('.hero-tools button[aria-label="刷新"]:not(:disabled)')`);
-  const edgeBack = () => b.run(`window.dispatchEvent(new Event('leapmore:edgeback'))`);
+  const edge = (edgePhase, distance = 0) => b.run(`window.dispatchEvent(Object.assign(new Event('leapmore:edgeback'), ${JSON.stringify({ edgePhase, distance })}))`);
+  const edgeBack = async () => { await edge('began'); await edge('committed', 145); };
   await until('window.edgeBackEnabled === false');
   await edgeBack();
   assert.equal(await b.run('location.hash'), '#/home', 'Edge back ignores hidden return links');
@@ -266,6 +267,38 @@ try {
   assert.equal(await b.run('!!document.querySelector(".swipe-back-snapshot .settings-page")'), true, 'A secondary page outside the pilot previews its actual back destination');
   await touch('touchEnd');
   await until('location.hash === "#/mine" && !document.querySelector(".swipe-back-snapshot")');
+  await b.click('a[href="#/mine/experiments"]');
+  await until('document.querySelector(".appbar .title")?.textContent === "实验功能" && window.edgeBackEnabled === true');
+  await edge('began', 12);
+  await edge('moved', 96);
+  assert.equal(await b.run(`document.querySelector('.swipe-back-previewing > .app-view')?.style.transform`), 'translateX(96px)', 'Native left-edge progress drives the same preview without changing route');
+  assert.equal(await b.run('location.hash'), '#/mine/experiments');
+  await edge('cancelled', 96);
+  await until('!document.querySelector(".swipe-back-snapshot")');
+  assert.equal(await b.run('location.hash'), '#/mine/experiments', 'Native left-edge cancellation rolls back');
+  await edge('began', 12);
+  await edge('moved', 120);
+  await b.run(`window.previewDialog = document.body.appendChild(document.createElement('dialog')); previewDialog.showModal()`);
+  await until('!document.querySelector(".swipe-back-snapshot") && window.edgeBackEnabled === false');
+  await edge('committed', 145);
+  assert.equal(await b.run('location.hash'), '#/mine/experiments', 'A dialog opening during native preview prevents navigation');
+  await b.run('previewDialog.remove()');
+  await until('window.edgeBackEnabled === true');
+  await edgeBack();
+  await until('location.hash === "#/mine" && !document.querySelector(".swipe-back-snapshot")');
+  await route('/home');
+  await until(`!!document.querySelector('.home a[href="#/appearance"]')`);
+  await b.click('.home a[href="#/appearance"]');
+  await until(`!!document.querySelector('.appearance-route:not([hidden]) .appearance-controls h2')`);
+  const settingsY = await b.run(`(() => {
+    const r = document.querySelector('.appearance-controls h2').getBoundingClientRect();
+    return r.top + r.height / 2;
+  })()`);
+  await touch('touchStart', { x: 60, y: settingsY });
+  for (const x of [95, 130, 165, 205]) await touch('touchMove', { x, y: settingsY });
+  assert.equal(await b.run('!!document.querySelector(".swipe-back-snapshot .home")'), true, 'The vehicle appearance settings heading can start an interactive return');
+  await touch('touchEnd');
+  await until('location.hash === "#/home" && !document.querySelector(".swipe-back-snapshot")');
   const detailRoute = '/charges/edge-back-fixture';
   const chargeBack = '.appbar a[aria-label="返回"][href="#/records?tab=charges"]';
   await route(detailRoute); await until(`!!document.querySelector('${chargeBack}')`);
@@ -490,5 +523,5 @@ try {
   await b.click('.trip-row'); await until('document.querySelector(".trip-info")?.innerText.includes("14.0")');
   assert.equal(await b.run('location.hash'), detailHash);
   assert.deepEqual(b.errors,[]);
-  console.log('通过：一级标签页无返回、二级页跟手预览与取消、直接打开降级、弹层阻止内容区及左缘返回、行程与充电同步、在途交接、同车零额外车况请求、换车隔离、停止恢复、中断续录及平台隔离');
+  console.log('通过：一级标签页无返回、内容区与 iOS 左缘跟手和取消、车模设置页普通区域返回、直接打开降级、弹层阻止返回，以及行程和充电回归');
 } finally { await b.close(); }
