@@ -9,7 +9,8 @@ function swipeDirection(dx: number, dy: number) {
   return Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.5 ? (dx < 0 ? 1 : -1) : undefined;
 }
 
-export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scope: string, neighbors: readonly [string | undefined, string | undefined], select: (route: string) => void) {
+export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scope: string, neighbors: readonly [string | undefined, string | undefined], select: (route: string) => void,
+  [selectedTab, previousTab, nextTab]: readonly [number, number, number]) {
   const start = useRef<{ id: number; x: number; y: number; route: string } | null>(null);
   const suppress = useRef(false);
   const cache = useRef(new Map<string, ReturnType<typeof capturePage>>());
@@ -26,6 +27,7 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
     if (!root) return;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const target = (direction: number) => direction < 0 ? previous : next;
+    const targetTab = (direction: number) => direction < 0 ? previousTab : nextTab;
     const animate = (element: HTMLElement, from: number, to: number) => element.animate(
       [{ translate: `${from}px` }, { translate: `${to}px` }],
       { duration: 180, easing: 'cubic-bezier(.23, 1, .32, 1)', fill: 'forwards' });
@@ -53,7 +55,9 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
       preview = undefined;
       displacement = 0;
       viewport.style.removeProperty('translate');
+      root!.style.removeProperty('--nav-swipe-position');
       root!.classList.remove('tab-swipe-active');
+      root!.classList.remove('tab-swipe-dragging');
     }
 
     function paint(delta: number) {
@@ -76,6 +80,10 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
         preview.style.translate = `${previewOffset}px`;
       }
       root!.classList.add('tab-swipe-active');
+      root!.classList.add('tab-swipe-dragging');
+      const progress = Math.min(1, Math.abs(delta) / Math.max(1, width));
+      const tab = destination ? selectedTab + (targetTab(direction) - selectedTab) * progress : selectedTab;
+      root!.style.setProperty('--nav-swipe-position', `${tab * 100}%`);
     }
 
     function settle(destination?: string, direction = 0) {
@@ -99,6 +107,8 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
       };
       if (reduced.matches || (!displacement && !preview)) { reset(); if (destination) onSelect.current(destination); return; }
       settling = true;
+      root!.classList.remove('tab-swipe-dragging');
+      root!.style.setProperty('--nav-swipe-position', `${(destination ? targetTab(direction) : selectedTab) * 100}%`);
       const width = viewport.clientWidth;
       const front = animate(viewport, displacement, destination && preview ? -direction * width : 0);
       animations.push(front);
@@ -167,7 +177,7 @@ export function useTabSwipe(view: RefObject<HTMLDivElement>, route: string, scop
       viewport.removeEventListener('touchend', end);
       viewport.removeEventListener('touchcancel', cancel);
     };
-  }, [view, route, enabled, previous, next, scope]);
+  }, [view, route, enabled, previous, next, scope, selectedTab, previousTab, nextTab]);
 
   return {
     onPointerDown(event: PointerEvent<HTMLDivElement>) {

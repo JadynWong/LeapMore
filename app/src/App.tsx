@@ -149,8 +149,10 @@ function Screen() {
     return next === '/records' && direction === -1 && hasRecordTabs ? '/records?tab=charges' : next;
   };
   const tabRoute = path + (path === '/records' && location.search === '?tab=trips' ? '' : location.search);
+  const previousPage = neighbor(-1), nextPage = neighbor(1);
+  const navIndex = (route: string | undefined) => tabs.findIndex(([path]) => path === route?.split('?')[0]);
   const tabSwipe = useTabSwipe(body, tabRoute, JSON.stringify([homeKey, m.theme, m.themeAccent, hasRecordTabs]),
-    [neighbor(-1), neighbor(1)], next => navigate(next, { replace: true }));
+    [previousPage, nextPage], next => navigate(next, { replace: true }), [tab, navIndex(previousPage), navIndex(nextPage)]);
   const swipeBack = tab < 0;
   useSwipeBack(screen, body, path + location.search, JSON.stringify([homeKey, m.theme]), swipeBack);
   const expiredAccount = m.expired ? 'cloud' :
@@ -238,7 +240,7 @@ function Screen() {
       {energyKey && (atEnergy || openedEnergy === energyKey) && <EnergyPage key={energyKey} active={atEnergy} />}
       </div>
     </div>
-    {main && <SlidingSelector nav concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
+    {main && <SlidingSelector nav glass={Capacitor.getPlatform() === 'ios'} concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
       optionLabels={tabs.map(([, label]) => label)} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
     {toast && <div className="toast app-toast" role="status">{toast}</div>}
     {m.booted && expiredAccount && <SessionExpiredPrompt key={expiredAccount === 'ha' ? 'ha:' + m.ha.config?.url : 'cloud:' + m.profileScope} account={expiredAccount} />}

@@ -232,6 +232,7 @@ try {
   await capture('trip-idle');
   const route = async path => { await b.run('location.hash=' + JSON.stringify(path)); };
   await route('/home'); await until(`!!document.querySelector('.hero-tools button[aria-label="刷新"]:not(:disabled)')`);
+  assert.equal(await b.run('!!document.querySelector(".tabbar.nav-glass")'), true, 'The iOS native shell enables the glass navigation theme');
   const edge = (edgePhase, distance = 0) => b.run(`window.dispatchEvent(Object.assign(new Event('leapmore:edgeback'), ${JSON.stringify({ edgePhase, distance })}))`);
   const edgeBack = async () => { await edge('began'); await edge('committed', 145); };
   await until('window.edgeBackEnabled === false');

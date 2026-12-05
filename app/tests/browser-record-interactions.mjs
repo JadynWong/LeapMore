@@ -43,6 +43,11 @@ try {
     assert.equal(await b.run('location.hash'), '#/home');
     assert.match(await b.run(`document.querySelector('.app-screen > .app-view').style.translate`), /^-[1-9]/, 'An unvisited tab follows the finger before routing');
     assert.equal(await b.run('!!document.querySelector(".tab-swipe-snapshot")'), false);
+    const indicatorRatio = await b.run(`(() => {
+      const lens = document.querySelector('.tab-indicator');
+      return new DOMMatrixReadOnly(getComputedStyle(lens).transform).m41 / lens.offsetWidth;
+    })()`);
+    assert.ok(indicatorRatio > .4 && indicatorRatio < .7, 'The bottom indicator follows the page swipe before route commit');
   });
   for (const path of ['/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
   await tabDrag('right', '/energy', async () => {
@@ -53,6 +58,7 @@ try {
   await wait(250);
   assert.equal(await b.run('location.hash'), '#/energy', 'A short tab drag rolls back');
   assert.equal(await b.run('!!document.querySelector(".tab-swipe-snapshot")'), false);
+  assert.equal(await b.run(`document.querySelector('.app-screen').style.getPropertyValue('--nav-swipe-position')`), '', 'A cancelled swipe releases the bottom indicator');
   for (const path of ['/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
   assert.equal(await b.run('history.length'), beforeTabSwipes, 'Root swipe chain does not add history entries');
   const refreshPoint = await b.run(`(() => {
@@ -98,8 +104,12 @@ try {
   assert.equal(await b.run('!!document.querySelector("dialog[open]")'), false, 'A downward handle drag dismisses only the sheet');
   assert.equal(await b.run('location.hash'), '#/mine');
   await clickLabel('退出登录');
-  assert.equal(await b.run('!!document.querySelector("dialog[open] .sheet-swipe-handle")'), false, 'The logout confirmation does not opt in');
-  await b.click('dialog[open] .confirm-btns button');
+  await wait(280);
+  const logoutY = await b.run(`(() => { const r = document.querySelector('.sheet-swipe-handle').getBoundingClientRect(); return r.top + r.height / 2; })()`);
+  await swipe({x:195,y:logoutY}, {x:195,y:logoutY + 115});
+  await wait(250);
+  assert.equal(await b.run('!!document.querySelector("dialog[open]")'), false, 'A confirmation swipe takes the cancel action, not logout');
+  assert.equal(await b.run('location.hash'), '#/mine');
   await route('/home');
   await b.run(`document.querySelector('.hero-title .name-btn').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   assert.equal(await b.run(`getComputedStyle(document.querySelector('input[aria-label="车辆昵称"]')).userSelect`), 'text');

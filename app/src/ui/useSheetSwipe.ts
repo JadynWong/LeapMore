@@ -4,6 +4,8 @@ import type { PointerEvent, RefObject } from 'react';
 export function useSheetSwipe(sheet: RefObject<HTMLElement>, close: (() => void) | undefined) {
   const drag = useRef<{ id: number; y: number; dy: number; lastY: number; lastAt: number; speed: number }>();
   const settling = useRef<Animation>();
+  const onClose = useRef(close);
+  useLayoutEffect(() => { onClose.current = close; }, [close]);
   useLayoutEffect(() => () => {
     settling.current?.cancel();
     settling.current = undefined;
@@ -20,7 +22,7 @@ export function useSheetSwipe(sheet: RefObject<HTMLElement>, close: (() => void)
     const dismiss = event.type === 'pointerup' && (distance >= 88 || distance >= 32 && fast);
     if (matchMedia('(prefers-reduced-motion: reduce)').matches || !gesture.dy) {
       panel.style.removeProperty('translate');
-      if (dismiss) close();
+      if (dismiss) onClose.current?.();
       return;
     }
     const animation = panel.animate([{ translate: `0 ${gesture.dy}px` }, { translate: `0 ${dismiss ? panel.offsetHeight : 0}px` }],
@@ -30,7 +32,7 @@ export function useSheetSwipe(sheet: RefObject<HTMLElement>, close: (() => void)
       settling.current = undefined;
       panel.style.removeProperty('translate');
       animation.cancel();
-      if (dismiss) close();
+      if (dismiss) onClose.current?.();
     };
   }
 

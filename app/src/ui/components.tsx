@@ -103,14 +103,14 @@ function handleAndroidDialogBack(node: HTMLDialogElement) {
   };
 }
 
-export function Sheet({ title, sub, children, close, showClose, className = '', decorated = true, dismissOnBackdrop = true, swipeToClose = false, state }: {
+export function Sheet({ title, sub, children, close, showClose, className = '', decorated = true, dismissOnBackdrop = true, swipeToClose = true, state }: {
   title: string; sub?: string; children: ReactNode; close?: () => void; showClose?: boolean; className?: string;
   decorated?: boolean; dismissOnBackdrop?: boolean; swipeToClose?: boolean; state?: string;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const canSwipe = swipeToClose && decorated && !!close;
+  const canSwipe = swipeToClose && !!close;
   const swipe = useSheetSwipe(panel, canSwipe ? close : undefined);
   const pressedBackdrop = useRef(false);
   useLayoutEffect(() => {
@@ -130,7 +130,7 @@ export function Sheet({ title, sub, children, close, showClose, className = '', 
       pressedBackdrop.current = false;
     }}>
     <section ref={panel} className={'sheet ' + className} data-step={state}>
-      {decorated && (canSwipe ? <div className="sheet-swipe-handle" aria-hidden="true" {...swipe}><div className="grabber" /></div> : <div className="grabber" />)}
+      {canSwipe ? <div className="sheet-swipe-handle" aria-hidden="true" {...swipe}><div className="grabber" /></div> : decorated && <div className="grabber" />}
       {showClose && close ? <header className="sheet-heading"><div>
         <h2 id={id}>{title}</h2>{sub && <div className="sub">{sub}</div>}
       </div><button type="button" className="iconbtn" aria-label="关闭" onClick={close}><Icon name="x" size={20} /></button></header> : <>
