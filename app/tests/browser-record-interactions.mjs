@@ -22,6 +22,26 @@ try {
   await b.run(`localStorage.setItem('leapmore.mode', '"demo"'); localStorage.setItem('leapmore.activeVehicle', '"demo-c10"');`);
   await b.reload();
   await route('/home');
+  const tabDrag = async (direction, expected) => {
+    const y = await b.run(`(() => {
+      if (!location.hash.startsWith('#/records')) return 12;
+      const { top, bottom } = document.querySelector('.records-page').getBoundingClientRect();
+      for (let y = Math.ceil(top + 8); y < Math.min(bottom, innerHeight - 80); y += 8) {
+        const item = document.elementFromPoint(${direction === 'left' ? 298 : 92}, y);
+        if (item?.closest('.records-page') && !item.closest('button, input, .amap-view, .sample-timeline')) return y;
+      }
+      throw Error('No record content swipe target');
+    })()`);
+    const left = { x: 92, y }, right = { x: 298, y };
+    await swipe(direction === 'left' ? right : left, direction === 'left' ? left : right);
+    await wait(200);
+    assert.equal(await b.run('location.hash'), '#' + expected, `Root swipe chain: ${direction} to ${expected}`);
+  };
+  const beforeTabSwipes = await b.run('history.length');
+  await tabDrag('right', '/home');
+  for (const path of ['/records', '/records?tab=charges', '/energy', '/mine', '/mine']) await tabDrag('left', path);
+  for (const path of ['/energy', '/records?tab=charges', '/records?tab=trips', '/home']) await tabDrag('right', path);
+  assert.equal(await b.run('history.length'), beforeTabSwipes, 'Root swipe chain does not add history entries');
   await b.run(`document.querySelector('.hero-title .name-btn').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   assert.equal(await b.run(`getComputedStyle(document.querySelector('input[aria-label="车辆昵称"]')).userSelect`), 'text');
   await b.run('document.activeElement.blur()');
@@ -402,7 +422,7 @@ try {
   assert.deepEqual(await defaultOption(), [['关闭记录', 'false']]);
   assert.equal(await b.run("document.querySelector('.source-opt[aria-pressed=true] b').textContent"), '手机记录');
   assert.deepEqual(b.errors, []);
-  console.log('统计卡长按、普通滚动、图表入场、每日展开收起、导航隐藏和列表两端回弹通过。');
+  console.log('一级页面双向横滑、记录子页接续、端点不循环、不新增历史，以及统计卡长按、普通滚动、图表入场、每日展开收起、导航隐藏和列表两端回弹通过。');
 } finally {
   await b.close();
 }

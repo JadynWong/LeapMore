@@ -99,7 +99,7 @@ export function Mine() {
       setNote('已清理外观和地址查询缓存。');
     } catch { setNote('无法清理缓存。'); }
   }
-  return <><AppBar title="我的" back="/home" /><div className="page settings-page">
+  return <><AppBar title="我的" /><div className="page settings-page">
     <AccountProfile key={m.profileScope} />
     {m.demo && <div className="list-card"><Row list icon="climatePresets" title="演示情景" onClick={() => setSheet('demo')} /></div>}
     <div className="list-card"><Row list icon="car" title="车辆管理" right={m.vehicles.length + ' 辆'} to="/vehicle-manage" />

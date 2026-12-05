@@ -217,6 +217,12 @@ async function capture(name) {
   const {data} = await b.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
   await writeFile(join(process.env.LEAP_TRIP_SCREENSHOTS, name+'.png'),Buffer.from(data,'base64'));
 }
+const touch = (type, point) => b.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [point] : [] });
+async function dragFromTitle(distance) {
+  const y = await b.run(`(() => { const title = document.querySelector('.appbar .title').getBoundingClientRect(); return title.top + title.height / 2; })()`);
+  await touch('touchStart', { x: 132, y });
+  for (const fraction of [.25, .5, .75, 1]) await touch('touchMove', { x: 132 + distance * fraction, y });
+}
 try {
   await b.send('Page.addScriptToEvaluateOnNewDocument',{source:'('+ installFixture.toString() +')()'});
   await b.navigate(url+'#/records');
@@ -230,6 +236,29 @@ try {
   await until('window.edgeBackEnabled === false');
   await edgeBack();
   assert.equal(await b.run('location.hash'), '#/home', 'Edge back ignores hidden return links');
+  for (const tab of ['/records', '/energy', '/mine']) {
+    await b.click(`.tabbar [aria-label="${{ '/records': '记录', '/energy': '统计', '/mine': '我的' }[tab]}"]`);
+    await until(`location.hash === ${JSON.stringify('#' + tab)}`);
+    await until('window.edgeBackEnabled === false');
+    assert.equal(await b.run(`Array.from(document.querySelectorAll('a[aria-label="返回"]')).some(a => a.getClientRects().length > 0)`), false, 'Root tabs have no page back button');
+  }
+  await until(`!!document.querySelector('a[href="#/mine/appearance"]')`);
+  await b.click('a[href="#/mine/appearance"]');
+  await until('!!document.querySelector(".swipe-back-enabled") && location.hash === "#/mine/appearance"');
+  await dragFromTitle(60);
+  await until(`document.querySelector('.swipe-back-snapshot .appbar .title')?.textContent === '我的'`);
+  assert.match(await b.run(`document.querySelector('.swipe-back-previewing > .app-view').style.transform`), /translateX\([1-9]/, 'Appearance preview follows the finger before navigation');
+  await touch('touchEnd');
+  await until('!document.querySelector(".swipe-back-snapshot")');
+  assert.equal(await b.run('location.hash'), '#/mine/appearance', 'Short swipe rolls back without navigation');
+  await dragFromTitle(145);
+  await touch('touchCancel');
+  await until('!document.querySelector(".swipe-back-snapshot")');
+  assert.equal(await b.run('location.hash'), '#/mine/appearance', 'Cancelled touch never navigates');
+  await dragFromTitle(145);
+  assert.equal(await b.run('location.hash'), '#/mine/appearance');
+  await touch('touchEnd');
+  await until('location.hash === "#/mine" && !document.querySelector(".swipe-back-snapshot")');
   const detailRoute = '/charges/edge-back-fixture';
   const chargeBack = '.appbar a[aria-label="返回"][href="#/records?tab=charges"]';
   await route(detailRoute); await until(`!!document.querySelector('${chargeBack}')`);
@@ -252,6 +281,12 @@ try {
   await until('window.edgeBackEnabled === true');
   await edgeBack();
   await until('location.hash === ' + JSON.stringify(buttonDestination));
+  await route(detailRoute);
+  await until(`!!document.querySelector('${chargeBack}')`);
+  await dragFromTitle(145);
+  assert.equal(await b.run('!!document.querySelector(".swipe-back-snapshot")'), false, 'Cold entry does not preview a different page');
+  await touch('touchEnd');
+  await until('location.hash === ' + JSON.stringify(buttonDestination));
   await route('/home'); await until(`!!document.querySelector('.hero-tools button[aria-label="刷新"]:not(:disabled)')`);
   await b.run('window.holdTripQuery = true'); await b.click('.hero-tools [aria-label="刷新"]');
   await until('typeof window.releaseTripQuery === "function"');
@@ -268,6 +303,15 @@ try {
   await route('/records?tab=charges'); await phase('recording');
   await until('document.body.innerText.includes("7.2 kW")');
   await capture('charging-history-recording');
+  const chargeEntry = 'a.trip-row[href^="#/charges/"]';
+  await until(`!!document.querySelector('${chargeEntry}')`);
+  await b.click(chargeEntry);
+  await until('location.hash.startsWith("#/charges/") && !!document.querySelector(".swipe-back-enabled")');
+  await dragFromTitle(145);
+  await until('!!document.querySelector(".swipe-back-snapshot .records-page")');
+  assert.equal(await b.run('location.hash.startsWith("#/charges/")'), true, 'Charge details stay mounted during the charge-list preview');
+  await touch('touchEnd');
+  await until('location.hash === "#/records?tab=charges" && !document.querySelector(".swipe-back-snapshot")');
   await b.run('publishChargeFixture()');
   await until('document.querySelector(".manual-trip-metrics")?.innerText.includes("74.0%")');
   await route('/charging'); await until('document.querySelector(".charging-status")?.innerText.includes("74%")');
@@ -436,5 +480,5 @@ try {
   await b.click('.trip-row'); await until('document.querySelector(".trip-info")?.innerText.includes("14.0")');
   assert.equal(await b.run('location.hash'), detailHash);
   assert.deepEqual(b.errors,[]);
-  console.log('通过：行程与充电同步、在途交接、同车零额外车况请求、换车隔离、停止恢复、中断续录及平台隔离');
+  console.log('通过：一级标签页无返回、外观跟手预览与取消、充电列表预览及直接打开降级、行程与充电同步、在途交接、同车零额外车况请求、换车隔离、停止恢复、中断续录及平台隔离');
 } finally { await b.close(); }

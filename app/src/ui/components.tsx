@@ -6,6 +6,7 @@ import { App as NativeApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { Link } from 'react-router-dom';
 import { nativeSettings } from '../platform/settings';
+import { visibleBackLink } from './useSwipeBack';
 import { Icon } from './Icon';
 import type { IconName } from './Icon';
 
@@ -24,21 +25,14 @@ export function BackLink({ to, className = 'iconbtn', size = 18 }: { to: string;
 export function useIosEdgeBack() {
   useEffect(() => {
     if (Capacitor.getPlatform() !== 'ios') return;
-    const backLink = () => {
-      if (document.hidden || document.querySelector('dialog[open]')) return;
-      const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[data-page-back]')).filter(link =>
-        !link.closest('[hidden], [inert], [aria-hidden="true"]') && link.getClientRects().length > 0
-        && getComputedStyle(link).visibility === 'visible');
-      return links.length === 1 ? links[0] : undefined;
-    };
     let enabled: boolean | undefined;
     const sync = () => {
-      const next = !!backLink();
+      const next = !!visibleBackLink();
       if (enabled === next) return;
       enabled = next;
       void nativeSettings.setEdgeBackEnabled({ enabled: next }).catch(() => {});
     };
-    const back = () => backLink()?.click();
+    const back = () => visibleBackLink()?.click();
     const observer = new MutationObserver(sync);
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
