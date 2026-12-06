@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
-const gutter = 6;
+const gutter = 12;
 const shellScale = 20;
-const lensScale = 28;
+const lensScale = 34;
 
-function displacementMap(width: number, height: number, bevel: number, strength: number, magnification: number) {
+function displacementMap(width: number, height: number, bevel: number, strength: number, magnification: number, edgePower = .36) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(width / 2);
   canvas.height = Math.ceil(height / 2);
@@ -21,7 +21,7 @@ function displacementMap(width: number, height: number, bevel: number, strength:
       const ny = py - Math.max(-(height / 2 - radius), Math.min(height / 2 - radius, py));
       const distance = Math.hypot(nx, ny);
       const edge = radius - distance;
-      const bend = Math.max(0, 1 - Math.max(0, edge) / bevel) ** 2 * .36;
+      const bend = Math.max(0, 1 - Math.max(0, edge) / bevel) ** 2 * edgePower;
       const i = (y * canvas.width + x) * 4;
       image.data[i] = 255 * (.5 - (distance ? nx / distance * bend : 0) - px * magnification / strength);
       image.data[i + 1] = 255 * (.5 - (distance ? ny / distance * bend : 0) - py * magnification / strength);
@@ -52,7 +52,7 @@ export function WebGlassRefraction({ bar, dark }: { bar: RefObject<HTMLDivElemen
       previousSize = size;
       if (!width || !height || !lensWidth || !lensHeight) { setMaps(undefined); return; }
       const shell = displacementMap(width, height, 10, shellScale, 0);
-      const lens = displacementMap(lensWidth, lensHeight, 13, lensScale, .09);
+      const lens = displacementMap(lensWidth, lensHeight, 15, lensScale, .16, .43);
       setMaps(shell && lens ? { shell, lens, width, height } : undefined);
     }
     const observer = new ResizeObserver(measure);
@@ -64,37 +64,86 @@ export function WebGlassRefraction({ bar, dark }: { bar: RefObject<HTMLDivElemen
 
   useLayoutEffect(() => {
     const nav = bar.current, screen = nav?.parentElement, source = movingMap.current, input = movingInput.current;
-    const indicator = nav?.querySelector('.tab-indicator');
+    const indicator = nav?.querySelector<HTMLElement>('.tab-indicator');
     const surface = nav?.querySelector('.glass-refraction');
     if (!maps || !nav || !screen || !indicator || !surface || !source || !input) return;
-    let frame = 0;
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    let frame = 0, lastTime = 0, lastCenter = 0, lift = 0, stretch = 0;
+    let heldPointer: number | undefined;
+    let wasMoving = false;
     function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
-    function paint() {
+    function paint(now: number) {
       frame = 0;
+      const glass = surface!.getBoundingClientRect();
       const animations = indicator!.getAnimations().some(animation => animation.pending || animation.playState === 'running');
-      const moving = animations || nav!.matches('[data-dragging], :active') || screen!.classList.contains('tab-swipe-dragging');
-      input!.setAttribute('in', moving ? 'clear-lens' : 'empty');
-      if (!moving) return;
-      const glass = surface!.getBoundingClientRect(), lens = indicator!.getBoundingClientRect();
-      source!.setAttribute('x', String(lens.left - glass.left));
-      source!.setAttribute('y', String(lens.top - glass.top));
-      source!.setAttribute('width', String(lens.width));
-      source!.setAttribute('height', String(lens.height));
-      if (animations) schedule();
+      const held = heldPointer !== undefined || nav!.hasAttribute('data-dragging') || screen!.classList.contains('tab-swipe-dragging');
+      const lens = indicator!.getBoundingClientRect();
+      const center = lens.left + lens.width / 2 - glass.left;
+      const elapsed = lastTime ? Math.max(1, now - lastTime) : 16;
+      const speed = lastTime ? Math.abs(center - lastCenter) / elapsed : 0;
+      const targetLift = motion.matches ? 0 : held ? 1 : animations ? .75 : 0;
+      const targetStretch = motion.matches ? 0 : Math.min(1, speed / 1.35);
+      const approach = (value: number, target: number, time: number) => Math.abs(value - target) < .015
+        ? target : target + (value - target) * Math.exp(-Math.min(elapsed, 40) / time);
+      lift = motion.matches ? 0 : approach(lift, targetLift, held ? 42 : 76);
+      stretch = motion.matches ? 0 : approach(stretch, targetStretch, 55);
+      const moving = glass.width > 0 && (held || animations || lift > 0 || stretch > 0);
+      if (moving !== wasMoving) {
+        input!.setAttribute('in', moving ? 'clear-lens' : 'empty');
+        nav!.toggleAttribute('data-glass-lifted', moving);
+        wasMoving = moving;
+      }
+      if (!moving) { lastTime = 0; return; }
+
+      const width = lens.width + 12 * lift + lens.width * .14 * stretch;
+      const height = lens.height + 16 * lift - 5 * stretch;
+      nav!.style.setProperty('--glass-scale-x', String(width / lens.width));
+      nav!.style.setProperty('--glass-scale-y', String(height / lens.height));
+      source!.setAttribute('x', String(center - width / 2));
+      source!.setAttribute('y', String(lens.top + lens.height / 2 - glass.top - height / 2));
+      source!.setAttribute('width', String(width));
+      source!.setAttribute('height', String(height));
+      lastCenter = center;
+      lastTime = now;
+      if (animations || lift !== targetLift || stretch > 0) schedule();
     }
+    function press(event: PointerEvent) {
+      if (!event.isPrimary || event.button !== 0) return;
+      heldPointer = event.pointerId;
+      schedule();
+    }
+    function release(event?: PointerEvent) {
+      if (event && event.pointerId !== heldPointer) return;
+      heldPointer = undefined;
+      schedule();
+    }
+    const blur = () => release();
     const observer = new MutationObserver(schedule);
     observer.observe(nav, { attributes: true, attributeFilter: ['data-dragging'] });
     observer.observe(indicator, { attributes: true, attributeFilter: ['style'] });
     observer.observe(screen, { attributes: true, attributeFilter: ['class', 'style'] });
-    const events = ['pointerdown', 'pointerup', 'pointercancel', 'transitionrun', 'transitionend', 'transitioncancel'];
+    const events = ['transitionrun', 'transitionend', 'transitioncancel'];
     events.forEach(event => nav.addEventListener(event, schedule));
+    nav.addEventListener('pointerdown', press);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('blur', blur);
+    motion.addEventListener('change', schedule);
     nav.setAttribute('data-refracting', '');
     schedule();
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
       events.forEach(event => nav.removeEventListener(event, schedule));
+      nav.removeEventListener('pointerdown', press);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', blur);
+      motion.removeEventListener('change', schedule);
       nav.removeAttribute('data-refracting');
+      nav.removeAttribute('data-glass-lifted');
+      nav.style.removeProperty('--glass-scale-x');
+      nav.style.removeProperty('--glass-scale-y');
     };
   }, [bar, maps]);
 
@@ -125,6 +174,6 @@ export function WebGlassRefraction({ bar, dark }: { bar: RefObject<HTMLDivElemen
         <feMerge><feMergeNode in="shell" /><feMergeNode ref={movingInput} in="empty" /></feMerge>
       </filter>
     </svg>
-    <span className="glass-refraction" aria-hidden="true" style={{ backdropFilter: `url("#${filterId}")` }} />
+    <span className="glass-refraction" aria-hidden="true" style={{ inset: -gutter, backdropFilter: `url("#${filterId}")` }} />
   </>;
 }
