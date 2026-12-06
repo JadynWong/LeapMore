@@ -22,10 +22,15 @@ case "$platform" in
     xcrun simctl boot "$device"
     xcrun simctl bootstatus "$device" -b
     xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi \
-      --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+      --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
     ;;
   android)
     entry="android/app/src/main/assets/public/index.html"
+    adb shell settings put secure anr_show_background 0
+    launcher="$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1 | tr -d '\r')"
+    if [[ "$launcher" == */* ]]; then
+      adb shell am force-stop "${launcher%%/*}"
+    fi
     adb shell settings put global sysui_demo_allowed 1
     adb shell am broadcast -a com.android.systemui.demo -e command enter
     adb shell am broadcast -a com.android.systemui.demo -e command clock -e hhmm 0941
@@ -78,6 +83,11 @@ NODE
     adb install -r android/app/build/outputs/apk/debug/app-debug.apk
     adb shell am start -W -n "$bundle/.MainActivity"
     sleep 10
+    focus="$(adb shell dumpsys window | grep 'mCurrentFocus=' || true)"
+    if [[ "$focus" != *"$bundle/"* ]]; then
+      printf 'Cannot capture %s: LeapMore does not have window focus (%s)\n' "$scene" "$focus" >&2
+      exit 1
+    fi
     adb exec-out screencap -p > "$screenshot"
   fi
   test -s "$screenshot"
