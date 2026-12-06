@@ -526,7 +526,17 @@ try {
   });
   await wait(280);
   assert.equal(await b.run("getComputedStyle(document.querySelector('.app-scroll-content > .page')).translate"), 'none');
+  const dockPadding = () => b.run(`parseFloat(getComputedStyle(document.querySelector('${viewport}')).paddingBottom)`);
+  const visiblePadding = await dockPadding();
   await b.run(`const view = document.querySelector('${viewport}'); view.scrollTop=view.scrollHeight`);
+  await wait(250);
+  assert.equal(await navVisible(), false, 'A layout clamp at the end of Records does not reveal the hidden navigation');
+  assert.ok(visiblePadding - await dockPadding() >= 56, 'Hidden navigation leaves no extra dock gap in Records');
+  assert.ok(await b.run(`(() => {
+    const view = document.querySelector('${viewport}');
+    const panel = view.querySelector('.record-panel');
+    return view.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom <= 22;
+  })()`), 'The final record sits near the bottom once the dock is hidden');
   await swipe({ x:175, y:265 }, { x:175, y:180 }, async () => {
     assert.match(await b.run("getComputedStyle(document.querySelector('.app-scroll-content > .page')).translate"), /^0px -[1-9]/);
     assert.equal(await headingTop(), recordsHeading);
@@ -548,6 +558,11 @@ try {
   await b.run(`document.querySelector('${viewport}').scrollTop=0`);
   await swipe({ x:175, y:205 }, { x:175, y:288 }, homeNotPulling);
   await b.run(`const homeView=document.querySelector('${viewport}'); homeView.scrollTop=homeView.scrollHeight`);
+  assert.ok(await b.run(`(() => {
+    const dock = document.querySelector('.tabbar').getBoundingClientRect();
+    const cards = document.querySelector('.home-cards').getBoundingClientRect();
+    return dock.top - cards.bottom <= 24 && dock.top >= cards.bottom;
+  })()`), 'Vehicle cards scroll to the dock without a second bottom reserve');
   await swipe({ x:175, y:265 }, { x:175, y:180 }, homeNotPulling);
   await b.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await route('/records-source');

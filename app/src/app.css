@@ -27,6 +27,7 @@ button:disabled { cursor: default; }
 .app-screen { --sw: min(100vw, 460px); --sh: var(--app-height); border-radius: 0; width: var(--sw); height: var(--sh); }
 .app-view { outline: none; overscroll-behavior: none; padding-bottom: var(--safe-bottom); }
 .with-nav .app-view { padding-bottom: calc(73px + var(--safe-bottom)); }
+.with-nav[data-nav-concealed] > .app-view { padding-bottom: var(--safe-bottom); }
 .with-nav > .app-view > .app-scroll-content { touch-action: pan-y; touch-action: pan-y pinch-zoom; }
 .swipe-back-snapshot { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .swipe-back-previewing > .app-view { position: relative; z-index: 1; background: var(--bg); box-shadow: -6px 0 24px #0003; }
