@@ -51,10 +51,9 @@ function AppIconSettings() {
   </Section>;
 }
 
-export function Experiments({ liquidGlass, setLiquidGlass, glassControls, setGlassControls, glassMapRefraction, setGlassMapRefraction }: {
+export function Experiments({ liquidGlass, setLiquidGlass, glassControls, setGlassControls }: {
   liquidGlass: boolean; setLiquidGlass: (enabled: boolean) => void;
   glassControls: boolean; setGlassControls: (enabled: boolean) => void;
-  glassMapRefraction: boolean; setGlassMapRefraction: (enabled: boolean) => void;
 }) {
   const { autoCheckIn, mode, expired } = useModelContext();
   const note = mode === 'ha' ? '登录零跑账号后可使用自动签到。' : expired ? '请重新登录零跑账号。'
@@ -70,11 +69,6 @@ export function Experiments({ liquidGlass, setLiquidGlass, glassControls, setGla
     <div className="list-card"><Row list icon="spark" title="液态玻璃控件" right={<Switch label="液态玻璃控件" checked={glassControls}
       action={() => setGlassControls(!glassControls)} />} /></div>
     <p className="tiny muted">为首页和记录页的部分卡片加上细描边，并让首页地图按钮透出底图。不影响底栏。</p>
-    {glassControls && <>
-      <div className="list-card"><Row list icon="camera" title="驻车照片按钮折射" right={<Switch label="驻车照片按钮折射"
-        checked={glassMapRefraction} action={() => setGlassMapRefraction(!glassMapRefraction)} />} /></div>
-      <p className="tiny muted">开启试用边缘折射，关闭对照原来的磨砂。仅支持 SVG 背景滤镜的 Chromium 内核可见折射；其他设备保留原样。</p>
-    </>}
   </div></>;
 }
 

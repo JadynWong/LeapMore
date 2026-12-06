@@ -5,7 +5,7 @@ import type { AppearancePanel } from './pages';
 import { useVehicleVisual, VehicleModel } from './VehicleModel';
 import type { Face, ModelStatus } from './VehicleModel';
 
-export function VehicleSurfaces({ view, glassMapRefraction }: { view: 'home' | 'appearance' | null; glassMapRefraction: boolean }) {
+export function VehicleSurfaces({ view }: { view: 'home' | 'appearance' | null }) {
   const [paused, setPaused] = useState(false);
   const [status, setStatus] = useState<ModelStatus>('loading');
   const [panel, setPanel] = useState<AppearancePanel>('settings');
@@ -36,7 +36,7 @@ export function VehicleSurfaces({ view, glassMapRefraction }: { view: 'home' | '
   }, [view]);
 
   return <div className="vehicle-surfaces" data-view={view} ref={root} hidden={!view}>
-    <div hidden={!atHome}><Home active={atHome} modelSlot={homeSlot} glassMapRefraction={glassMapRefraction} /></div>
+    <div hidden={!atHome}><Home active={atHome} modelSlot={homeSlot} /></div>
     <div className="appearance-route" hidden={view !== 'appearance'}>
       <AppearancePage active={view === 'appearance'} show={panel} setShow={setPanel} visual={visual} setPaused={setPaused} modelStatus={status} modelSlot={appearanceSlot} focusFace={focusFace} />
     </div>

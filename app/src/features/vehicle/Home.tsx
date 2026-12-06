@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { CSSProperties, RefObject } from 'react';
-import { usePillRefraction } from '../../ui/WebGlassRefraction';
+import type { RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { useModelContext } from '../context';
 import { ControlNotice } from './commands';
@@ -51,13 +50,8 @@ function Entry({ icon, title, to, action, alert, scheduled }: { icon: IconName; 
   return to ? <Link className="card entry" to={to} data-scheduled={scheduled || undefined} aria-description={scheduled ? '已开启充电或电池预热预约' : undefined}>{body}</Link> :
     <button className="card entry" data-pressure-alert={alert || undefined} aria-description={alert ? '胎压异常' : undefined} onClick={action}>{body}</button>;
 }
-export function Home({ active, modelSlot, glassMapRefraction }: {
-  active: boolean; modelSlot: RefObject<HTMLDivElement>; glassMapRefraction: boolean;
-}) {
+export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObject<HTMLDivElement> }) {
   const model = useModelContext();
-  const showMap = model.canSee('location');
-  const photoButton = useRef<HTMLButtonElement>(null);
-  const photoGlass = usePillRefraction(photoButton, active && showMap && glassMapRefraction);
   const c = useVehicleControls();
   const chargePlan = useChargingConfig(active);
   const { schedules: preheat } = usePreheatSchedules(active);
@@ -154,17 +148,14 @@ export function Home({ active, modelSlot, glassMapRefraction }: {
                 onClick={() => { showPreset(false); c.preset(p); }}><span className="ic"><Icon name={p[1]} size={16} /></span>{p[0]}</button>)}</div>}
             {c.hasComfort && <button className="round-btn" onClick={() => { showPreset(false); c.setSheet('seat'); }} aria-label="座椅与加热"><Icon name="seatComfort" size={19} /></button>}</div>
         </section>
-        {showMap ? <div className="card map-card">
-          {photoGlass?.filter}
+        {model.canSee('location') ? <div className="card map-card">
           <Link to="/location" className="home-map-link" aria-label="查看车辆位置">
             {active && (point ? <div className="home-mini-map"><AmapView lat={point.lat} lon={point.lon} height="100%" preview illustrated={model.simulated} /></div> : <div className="map-bg" />)}
             {hasKey && <span className="map-top" title={locationAddress}><span className="map-title">{mapTitle}</span></span>}
             {(point || model.simulated) && <span className="map-pin" aria-hidden="true" style={{ left: 100 * homeMapAnchor.x + '%', top: 100 * homeMapAnchor.y + '%' }}><Icon name="car" size={18} /></span>}
             <span className="map-time">{model.simulated ? '2 分钟前' : v.location?.at ? stamp(v.location.at) : v.location ? '更新时间未知' : '暂无定位'}</span>
           </Link>
-          <div className="map-pills"><button ref={photoButton} className="map-pill" data-glass-refraction={photoGlass ? '' : undefined}
-            style={photoGlass && { '--map-refraction': photoGlass.css } as CSSProperties}
-            onClick={() => showPicture(true)}><Icon name="camera" size={13} />驻车照片</button>
+          <div className="map-pills"><button className="map-pill" onClick={() => showPicture(true)}><Icon name="camera" size={13} />驻车照片</button>
             {model.cabin.action(120) && <button className="map-pill" disabled={!!c.reason('find')} onClick={c.find}><Icon name="carHorn" size={13} />鸣笛寻车</button>}
           </div></div> :
           <div className="card grant-card"><div className="confirm-ic"><Icon name="locate" /></div><b>车辆定位未授权</b>

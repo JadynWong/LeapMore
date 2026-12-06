@@ -325,13 +325,17 @@ html[data-theme="dark"] .map-pills > .map-pill { color: #f5f7fa; background: rgb
 /* Experimental glass controls: card faces stay solid; only floating buttons sample the backdrop. */
 [data-glass-controls] {
   --glass-edge: inset 0 1px 0 rgb(255 255 255 / 88%), inset 0 0 0 1px rgb(37 58 79 / 13%);
-  --glass-map-tint: rgb(248 252 255 / 78%);
-  --glass-map-pressed: rgb(255 255 255 / 91%);
+  --glass-map-tint: rgb(247 250 253 / 86%);
+  --glass-map-fallback: #f5f8fb;
+  --glass-map-pressed: rgb(36 50 60 / 9%);
+  --glass-map-divider: rgb(36 50 60 / 18%);
 }
 html[data-theme="dark"] [data-glass-controls] {
   --glass-edge: inset 0 1px 0 rgb(222 239 255 / 18%), inset 0 0 0 1px rgb(173 207 243 / 11%);
-  --glass-map-tint: rgb(17 27 40 / 76%);
-  --glass-map-pressed: rgb(38 54 74 / 88%);
+  --glass-map-tint: rgb(20 29 41 / 88%);
+  --glass-map-fallback: #182231;
+  --glass-map-pressed: rgb(235 245 255 / 14%);
+  --glass-map-divider: rgb(223 238 255 / 19%);
 }
 [data-glass-controls] :is(.period-summary, .trip-row, .home .climate) {
   box-shadow: var(--glass-edge), var(--shadow-card);
@@ -345,24 +349,47 @@ html[data-theme="dark"] [data-glass-controls] {
   box-shadow: var(--glass-edge);
   pointer-events: none;
 }
+[data-glass-controls] .home .map-pills {
+  align-items: stretch;
+  gap: 0;
+  padding: 2px;
+  border-radius: 16px;
+  background: var(--glass-map-fallback);
+  box-shadow: var(--glass-edge), 0 3px 9px rgb(0 0 0 / 22%);
+}
 [data-glass-controls] .home .map-pills > .map-pill {
-  box-shadow: var(--glass-edge), 0 3px 8px rgb(0 0 0 / 16%);
+  position: relative;
+  border-radius: 14px;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 550;
+  gap: 6px;
+}
+[data-glass-controls] .home .map-pills > .map-pill + .map-pill::before {
+  content: "";
+  position: absolute;
+  inset: 0 9px auto;
+  height: 1px;
+  background: var(--glass-map-divider);
+  pointer-events: none;
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  [data-glass-controls] .home .map-pills > .map-pill {
+  [data-glass-controls] .home .map-pills {
     background-color: var(--glass-map-tint);
-    -webkit-backdrop-filter: blur(7px) saturate(1.15);
-    backdrop-filter: blur(7px) saturate(1.15);
-  }
-  [data-glass-controls] .home .map-pills > .map-pill[data-glass-refraction] {
-    backdrop-filter: var(--map-refraction);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
   }
 }
 [data-glass-controls] .home .map-pills > .map-pill:not(:disabled):active {
   background-color: var(--glass-map-pressed);
 }
-@media (prefers-reduced-motion: no-preference) {
-  [data-glass-controls] .home .map-pills > .map-pill:not(:disabled):active { transform: scale(.98); }
+[data-glass-controls] .home .map-pills > .map-pill:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+[data-glass-controls] .home .map-pills > .map-pill:disabled {
+  opacity: .6;
+  cursor: default;
 }
 
 /* entry cards */
