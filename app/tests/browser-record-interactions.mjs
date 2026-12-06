@@ -154,6 +154,22 @@ try {
   await swipe({x:195,y:handleY}, {x:195,y:handleY + 18});
   await wait(230);
   assert.equal(await b.run('!!document.querySelector("dialog[open]")'), true, 'A short drag leaves the opt-in sheet open');
+  await b.run(`(() => {
+    const animate = Element.prototype.animate;
+    window.sheetReturnedBeforeClose = false;
+    window.restoreSheetAnimation = () => { Element.prototype.animate = animate; };
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options);
+      if (this.matches('.sheet') && parseFloat(frames.at(-1).translate?.split(' ').at(-1)) > 0) {
+        const cancel = animation.cancel.bind(animation);
+        animation.cancel = () => {
+          cancel();
+          if (this.closest('dialog[open]') && this.getBoundingClientRect().top < innerHeight) window.sheetReturnedBeforeClose = true;
+        };
+      }
+      return animation;
+    };
+  })()`);
   await swipe({x:195,y:handleY}, {x:195,y:handleY + 115}, async () => {
     assert.match(await b.run('document.querySelector("dialog[open] .sheet").style.translate'), /^0(?:px)? [1-9]/, 'The sheet follows the handle while dragging');
   });
@@ -162,9 +178,21 @@ try {
   assert.equal(await b.run('location.hash'), '#/mine');
   await clickLabel('退出登录');
   await wait(280);
-  const logoutY = await b.run(`(() => { const r = document.querySelector('.sheet-swipe-handle').getBoundingClientRect(); return r.top + r.height / 2; })()`);
-  await swipe({x:195,y:logoutY}, {x:195,y:logoutY + 115});
+  await b.run(`document.querySelector('dialog[open] .sheet').insertAdjacentHTML('beforeend','<div data-scroll-fixture style="height:900px"></div>')`);
+  await b.run(`document.querySelector('dialog[open] .sheet').scrollTop = 100`);
+  const scrolledY = await b.run(`document.querySelector('dialog[open] .sheet').getBoundingClientRect().top + 120`);
+  await swipe({x:195,y:scrolledY}, {x:195,y:scrolledY + 85});
+  assert.equal(await b.run(`!!document.querySelector('dialog[open]') && document.querySelector('dialog[open] .sheet').scrollTop < 100`), true,
+    'Dragging down from scrolled sheet content scrolls before dismissing');
+  await b.run(`[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent.trim() === '取消').click()`);
+  await clickLabel('退出登录');
+  await wait(280);
+  const logoutY = await b.run(`(() => { const r = document.querySelector('dialog[open] .sheet h2').getBoundingClientRect(); return r.top + r.height / 2; })()`);
+  await swipe({x:195,y:logoutY}, {x:195,y:logoutY + 115}, async () => {
+    assert.match(await b.run('document.querySelector("dialog[open] .sheet").style.translate'), /^0(?:px)? [1-9]/, 'The sheet follows a drag started in its content');
+  });
   await wait(250);
+  assert.equal(await b.run('restoreSheetAnimation(); sheetReturnedBeforeClose'), false, 'The sheet never flashes back before closing');
   assert.equal(await b.run('!!document.querySelector("dialog[open]")'), false, 'A confirmation swipe takes the cancel action, not logout');
   assert.equal(await b.run('location.hash'), '#/mine');
   await route('/home');
