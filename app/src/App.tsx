@@ -123,6 +123,7 @@ function Screen() {
   useIosEdgeBack();
   const m = useModelContext();
   const [liquidGlass, setLiquidGlass] = useSetting('experimentalLiquidGlass', false);
+  const [glassControls, setGlassControls] = useSetting('experimentalGlassControls', false);
   const { lockPending } = useCommands();
   const toast = m.toast || (lockPending ? '车门指令已发送，车辆待确认' : '');
   const location = useLocation();
@@ -198,7 +199,7 @@ function Screen() {
     else if (vehicleView || !homeKey) setOpenedVehicle(homeKey);
   }, [vehicleView, homeKey, diagnosticViewer]);
 
-  return <div ref={screen} data-nav-concealed={navigationHidden || undefined}
+  return <div ref={screen} data-nav-concealed={navigationHidden || undefined} data-glass-controls={glassControls || undefined}
     className={'screen app-screen' + (compact ? ' compact' : '') + (path === '/home' ? ' home-screen bg-sky' : '') + (main ? ' with-nav' : '') + (swipeBack ? ' swipe-back-enabled' : '')}>
     <div className="view app-view" ref={body} tabIndex={-1} {...tabSwipe} onScroll={atEnergy ? event => {
       energyScroll.current = { key: energyKey, top: event.currentTarget.scrollTop };
@@ -236,7 +237,8 @@ function Screen() {
         <Route path="/ha" element={<HAConnect />} />
         <Route path="/ha-mapping" element={<Navigate to="/ha" replace />} />
         <Route path="/mine" element={<Mine showBack={!main} />} />
-        <Route path="/mine/experiments" element={<Experiments liquidGlass={liquidGlass} setLiquidGlass={setLiquidGlass} />} />
+        <Route path="/mine/experiments" element={<Experiments liquidGlass={liquidGlass} setLiquidGlass={setLiquidGlass}
+          glassControls={glassControls} setGlassControls={setGlassControls} />} />
         <Route path="/mine/appearance" element={<AppAppearance />} />
         <Route path="/vehicle-manage" element={<VehicleList manage />} />
         <Route path="/operation-pin" element={<OperationPin />} />

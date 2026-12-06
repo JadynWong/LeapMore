@@ -89,7 +89,57 @@ try{
  await page('/records-source');
  const [darkSurface] = await cardSurfaces('.sec');
  for (const [path, selector] of Object.entries(surfaceRoutes)) { await page(path); await sameSurfaces(darkSurface, selector); }
- await page('/mine/appearance'); await click('浅色');
+ const controlsSwitch = '[role="switch"][aria-label="液态玻璃控件"]';
+ const dockSwitch = '[role="switch"][aria-label="液态玻璃底栏"]';
+ const checked = selector => b.run(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-checked')`);
+ const glassStyles = selector => b.run(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => {
+   const css = getComputedStyle(el), rect = el.getBoundingClientRect();
+   return { face: css.backgroundColor, color: css.color, shadow: css.boxShadow, filter: css.backdropFilter,
+     width: rect.width, height: rect.height };
+ })`);
+ const mapEdge = () => b.run(`getComputedStyle(document.querySelector('.home .map-card'), '::after').boxShadow`);
+ await page('/mine/experiments');
+ assert.equal(await checked(controlsSwitch), 'false', 'Glass controls are off by default');
+ const dockDefault = await checked(dockSwitch);
+ for (const theme of ['深色', '浅色']) {
+   await page('/mine/appearance'); await click(theme);
+   const cards = { '/home': '.home .card.climate', '/records': '.period-summary, .trip-row' };
+   const original = {};
+   for (const [path, selector] of Object.entries(cards)) {
+     await page(path); original[path] = await glassStyles(selector);
+     assert.ok(original[path].length > 0, selector);
+   }
+   await page('/home');
+   const buttons = '.home .map-pills > .map-pill';
+   const plainButtons = await glassStyles(buttons);
+   const plainEdge = await mapEdge();
+   assert.equal(plainButtons.length, 2);
+   await page('/mine/experiments'); await b.click(controlsSwitch);
+   assert.equal(await checked(dockSwitch), dockDefault, 'The controls switch does not toggle the dock');
+   await b.reload(); await wait(300);
+   assert.equal(await checked(controlsSwitch), 'true', 'The experiment survives reload');
+   for (const [path, selector] of Object.entries(cards)) {
+     await page(path);
+     const enhanced = await glassStyles(selector);
+     assert.deepEqual(enhanced.map(({ shadow, ...surface }, index) => {
+       assert.match(shadow, /inset/, selector);
+       assert.notEqual(shadow, original[path][index].shadow, selector);
+       return surface;
+     }), original[path].map(({ shadow, ...surface }) => surface), 'Only the card edge changes');
+   }
+   await page('/home');
+   assert.notEqual(await mapEdge(), plainEdge);
+   assert.deepEqual((await glassStyles(buttons)).map(({ face, shadow, filter, ...surface }, index) => {
+     assert.match(shadow, /inset/);
+     assert.match(filter, /blur/);
+     assert.notEqual(face, plainButtons[index].face);
+     return surface;
+   }), plainButtons.map(({ face, shadow, filter, ...surface }) => surface));
+   await page('/mine/experiments'); await b.click(controlsSwitch);
+   await page('/home');
+   assert.deepEqual(await glassStyles(buttons), plainButtons, 'Turning off restores the original buttons');
+   assert.equal(await mapEdge(), plainEdge);
+ }
  await page('/location');
  assert.equal(await b.run('document.querySelector(".location-map").getBoundingClientRect().height'),300);
  assert.equal(await b.run('document.querySelector(".appbar .title").textContent'),'车辆位置');

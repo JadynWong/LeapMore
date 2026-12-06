@@ -2,7 +2,7 @@ name: Android Test APK
 
 on:
   push:
-    branches: [feat/ios-system-tab-prototype]
+    branches: [feat/ios-system-tab-prototype, feat/liquid-glass-controls]
     paths:
       - 'app/**'
       - '.github/workflows/android-test-apk.yml'

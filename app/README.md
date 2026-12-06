@@ -37,6 +37,8 @@ iOS、Android、鸿蒙与网页默认使用同一套底部导航样式和图标�
 
 「我的 → 实验功能 → 液态玻璃底栏」默认关闭，开关在当前设备保存，无需重启。开启后，iOS 26 iPhone 使用系统透镜和 SF Symbols；支持 SVG 背景滤镜的 Chromium 内核（含兼容的 Android WebView）保留 LeapMore 图标，按压时透镜放大，拖动时随速度拉伸，并折射未模糊的背景、加入轻微色散。不支持时退回网页模糊效果。内容区横滑在切页确认后同步 iPhone 系统底栏选中项；「行程」和「充电」继续共用「记录」。
 
+「我的 → 实验功能 → 液态玻璃控件」独立于底栏，默认关闭。开启后，记录汇总和条目、首页空调卡与地图卡保留原有卡面，只增加内侧细描边。只有首页地图上的驻车照片和鸣笛寻车按钮使用半透明背景；支持背景滤镜时轻微模糊底图，不支持时保留原有高对比度底色。
+
 使用 SideStore 导入 IPA 时选择「Keep App Extensions」，让主应用和小组件一起重签。安装后打开 LeapMore 同步一次车况，再添加小组件。使用 LiveContainer 可导入同一文件运行主应用，容器内的小组件无法注册到系统桌面。[LiveContainer 官方说明](https://github.com/LiveContainer/livecontainer.github.io/blob/main/docs/faq.md)
 
 ## 鸿蒙
