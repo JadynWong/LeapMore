@@ -66,6 +66,34 @@ button:disabled { cursor: default; }
 .sliding-selector { touch-action: pan-y; }
 .screen .tab-indicator { transition-timing-function: var(--ease-drawer); }
 .tab-swipe-dragging > .tabbar .tab-indicator { transition: none; }
+.glass-filter-defs, .glass-refraction { position: absolute; pointer-events: none; }
+.glass-refraction { inset: -6px; }
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  .app-screen .tabbar.nav-glass-experimental[data-refracting] {
+    background: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .tabbar.nav-glass-experimental[data-refracting] {
+    --nav-lens: #ffffff46;
+  }
+  html[data-theme="dark"] .tabbar.nav-glass-experimental[data-refracting] {
+    --nav-lens: #8cabc244;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .glass-refraction { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-screen .tabbar.nav-glass-experimental .tab-indicator {
+    transition: transform 240ms var(--ease-drawer), scale 160ms var(--ease-out);
+  }
+  .app-screen .tabbar.nav-glass-experimental:is([data-dragging], :active) .tab-indicator,
+  .app-screen.tab-swipe-dragging > .tabbar.nav-glass-experimental .tab-indicator {
+    scale: 1.1;
+    transition: scale 120ms var(--ease-out);
+  }
+}
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .tabbar.nav-glass {
     --nav-glass: linear-gradient(165deg, #ffffffad, #e5edf35e);

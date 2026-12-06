@@ -2,11 +2,6 @@ name: iOS IPA
 
 on:
   workflow_dispatch:
-    inputs:
-      system_tab_prototype:
-        description: Use the system iPhone tab bar prototype
-        type: boolean
-        default: false
   push:
     tags: ['v*']
 
@@ -33,7 +28,6 @@ jobs:
       - run: pnpm package:ios
         env:
           LEAPMORE_SHOW_BUILD_COMMIT: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
-          VITE_LEAPMORE_SYSTEM_TAB_PROTOTYPE: ${{ inputs.system_tab_prototype && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         with:
           name: LeapMore-iOS
