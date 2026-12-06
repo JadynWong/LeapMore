@@ -35,6 +35,8 @@ cd android
 
 iOS 26 的底部导航使用 UIKit 原生 Liquid Glass 底座和跟手透镜。拖动时只在透镜内轻微着色，切页确认后才更新图标的选中颜色。网页按钮仍负责点击、手势与辅助功能；旧版 iOS、其他平台及开启降低透明度或提高对比度时，继续使用原有网页导航。
 
+要在 iOS 26 iPhone 上对比系统标签栏，手动运行「iOS IPA」并开启 `system_tab_prototype`，或用 `VITE_LEAPMORE_SYSTEM_TAB_PROTOTYPE=1 pnpm package:ios` 构建。测试版由系统接管底栏内的触摸和选中透镜，页面仍由 React 路由管理；内容区横滑在切页确认后同步系统选中项。「行程」和「充电」继续共用「记录」。默认构建、iPad 与不支持的系统仍使用原有导航。
+
 使用 SideStore 导入 IPA 时选择「Keep App Extensions」，让主应用和小组件一起重签。安装后打开 LeapMore 同步一次车况，再添加小组件。使用 LiveContainer 可导入同一文件运行主应用，容器内的小组件无法注册到系统桌面。[LiveContainer 官方说明](https://github.com/LiveContainer/livecontainer.github.io/blob/main/docs/faq.md)
 
 ## 鸿蒙

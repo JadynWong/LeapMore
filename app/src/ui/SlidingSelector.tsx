@@ -7,7 +7,7 @@ export function SlidingSelector({ options, optionLabels, selected, change, label
   dark?: boolean;
 }) {
   const rail = useRef<HTMLDivElement>(null);
-  useIosGlassNavigation(rail, !!nav && !!glass && !concealed, dark);
+  useIosGlassNavigation(rail, !!nav && !!glass && !concealed, dark, change);
   const pointer = useRef<{ id: number; x: number; y: number; left: number; width: number; dragging: boolean } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const suppress = useRef(false);
