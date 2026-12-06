@@ -254,7 +254,7 @@ function Screen() {
       </div>
     </div>
     {recordPreview && createPortal(<RecordsPage previewTab={recordPreview.tab} />, recordPreview.container)}
-    {main && <SlidingSelector nav glass={liquidGlass || (Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('LeapGlassNavigation'))} experimentalGlass={liquidGlass} concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
+    {main && <SlidingSelector nav experimentalGlass={liquidGlass} concealed={navigationHidden} label="主导航" selected={tab} change={index => { if (index !== tab) navigate(tabs[index][0], { replace: true }); }}
       dark={m.colorScheme === 'dark'} optionLabels={tabLabels} options={tabs.map(([, , icon]) => <Icon name={icon} size={23} />)} />}
     {toast && <div className="toast app-toast" role="status">{toast}</div>}
     {m.booted && expiredAccount && <SessionExpiredPrompt key={expiredAccount === 'ha' ? 'ha:' + m.ha.config?.url : 'cloud:' + m.profileScope} account={expiredAccount} />}

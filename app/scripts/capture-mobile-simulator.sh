@@ -37,15 +37,17 @@ original="$(mktemp)"
 cp "$entry" "$original"
 trap 'cp "$original" "$entry"; rm -f "$original"' EXIT
 
-for page in home records; do
-  node --input-type=module - "$original" "$entry" "$page" <<'NODE'
+for scene in home-default records-default home-glass; do
+  page="${scene%-*}"
+  style="${scene##*-}"
+  node --input-type=module - "$original" "$entry" "$page" "$style" <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
-const [original, entry, page] = process.argv.slice(2);
+const [original, entry, page, style] = process.argv.slice(2);
 const document = readFileSync(original, 'utf8');
 if (!document.includes('<head>')) throw Error('Simulator fixture could not find the HTML head');
 const fixture = `<script>(() => {
   for (const [key, value] of Object.entries({
-    mode: 'demo', activeVehicle: 'demo-c10', theme: 'light', experimentalLiquidGlass: true,
+    mode: 'demo', activeVehicle: 'demo-c10', theme: 'light', experimentalLiquidGlass: ${style === 'glass'},
     recordPeriod: 'month', recordListViews: { trips: 'simple', charges: 'simple' },
   })) localStorage.setItem('leapmore.' + key, JSON.stringify(value));
   const page = ${JSON.stringify(page)};
@@ -63,7 +65,7 @@ const fixture = `<script>(() => {
 writeFileSync(entry, document.replace('<head>', '<head>' + fixture));
 NODE
 
-  screenshot="$output/$platform-$page.png"
+  screenshot="$output/$platform-$scene.png"
   if [[ "$platform" == ios ]]; then
     xcrun simctl terminate "$device" "$bundle" || true
     xcrun simctl install "$device" "$app"
