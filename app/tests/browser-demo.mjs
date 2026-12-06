@@ -93,9 +93,9 @@ try{
  const dockSwitch = '[role="switch"][aria-label="液态玻璃底栏"]';
  const checked = selector => b.run(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-checked')`);
  const glassStyles = selector => b.run(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => {
-   const css = getComputedStyle(el), rect = el.getBoundingClientRect();
+   const css = getComputedStyle(el);
    return { face: css.backgroundColor, color: css.color, shadow: css.boxShadow, filter: css.backdropFilter,
-     width: rect.width, height: rect.height };
+     width: el.offsetWidth, height: el.offsetHeight };
  })`);
  const mapEdge = () => b.run(`getComputedStyle(document.querySelector('.home .map-card'), '::after').boxShadow`);
  await page('/mine/experiments');
@@ -111,6 +111,9 @@ try{
    }
    await page('/home');
    const buttons = '.home .map-pills > .map-pill';
+   const homeControls = '.home :is(.hero-status, .hero-refresh, .hero-actions .circ, .climate :is(.fan-btn, .round-btn):not(.on), .home-entries .entry)';
+   const plainControls = await glassStyles(homeControls);
+   assert.ok(plainControls.length >= 12, 'Includes header, vehicle actions, climate and shortcuts');
    const plainButtons = await glassStyles(buttons);
    const plainEdge = await mapEdge();
    assert.equal(plainButtons.length, 2);
@@ -129,6 +132,12 @@ try{
    }
    await page('/home');
    assert.notEqual(await mapEdge(), plainEdge);
+   const styledControls = await glassStyles(homeControls);
+   assert.deepEqual(styledControls.map(({ shadow, face, filter, ...surface }, index) => {
+     assert.match(shadow, /inset/);
+     assert.notEqual(face, plainControls[index].face);
+     return surface;
+   }), plainControls.map(({ shadow, face, filter, ...surface }) => surface), 'Home controls keep their sizes and foreground colors');
    const [mapToolbar] = await glassStyles('.home .map-pills');
    assert.match(mapToolbar.shadow, /inset/);
    assert.match(mapToolbar.filter, /blur/);
@@ -143,6 +152,7 @@ try{
    await page('/home');
    assert.deepEqual(await glassStyles(buttons), plainButtons, 'Turning off restores the original buttons');
    assert.equal(await mapEdge(), plainEdge);
+   assert.deepEqual(await glassStyles(homeControls), plainControls, 'Turning off restores all home controls');
  }
  await page('/location');
  assert.equal(await b.run('document.querySelector(".location-map").getBoundingClientRect().height'),300);

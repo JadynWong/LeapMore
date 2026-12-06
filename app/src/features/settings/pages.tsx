@@ -68,7 +68,7 @@ export function Experiments({ liquidGlass, setLiquidGlass, glassControls, setGla
     <p className="tiny muted">iOS 26 iPhone 使用系统透镜；支持背景折射的浏览内核使用跟手折射，否则使用模糊动效。</p>
     <div className="list-card"><Row list icon="spark" title="液态玻璃控件" right={<Switch label="液态玻璃控件" checked={glassControls}
       action={() => setGlassControls(!glassControls)} />} /></div>
-    <p className="tiny muted">为首页和记录页的部分卡片加上细描边，并让首页地图按钮透出底图。不影响底栏。</p>
+    <p className="tiny muted">统一首页的车辆操作、空调、地图和快捷入口按钮样式，并为部分卡片加上细描边。不影响底栏。</p>
   </div></>;
 }
 
