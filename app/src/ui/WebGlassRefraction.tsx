@@ -5,7 +5,11 @@ const gutter = 12;
 const shellScale = 20;
 const lensScale = 34;
 
-function displacementMap(width: number, height: number, bevel: number, strength: number, magnification: number, edgePower = .36) {
+function supportsGlassRefraction() {
+  return /(?:Chrome|Chromium)\//.test(navigator.userAgent) && CSS.supports('backdrop-filter', 'url("#glass")');
+}
+
+function displacementMap(width: number, height: number, bevel: number, strength: number, magnification: number, edgePower = .36, opaque = false) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(width / 2);
   canvas.height = Math.ceil(height / 2);
@@ -25,11 +29,46 @@ function displacementMap(width: number, height: number, bevel: number, strength:
       const i = (y * canvas.width + x) * 4;
       image.data[i] = 255 * (.5 - (distance ? nx / distance * bend : 0) - px * magnification / strength);
       image.data[i + 1] = 255 * (.5 - (distance ? ny / distance * bend : 0) - py * magnification / strength);
-      image.data[i + 3] = 255 * Math.max(0, Math.min(1, (edge + 1) / 2));
+      image.data[i + 3] = opaque ? 255 : 255 * Math.max(0, Math.min(1, (edge + 1) / 2));
     }
   }
   context.putImageData(image, 0, 0);
   return canvas.toDataURL();
+}
+
+export function usePillRefraction(target: RefObject<HTMLButtonElement>, enabled: boolean) {
+  const id = `pill-glass-${useId().replace(/[^a-z0-9-]/gi, '')}`;
+  const [map, setMap] = useState<{ image: string; width: number; height: number }>();
+  const scale = 20;
+
+  useEffect(() => {
+    const pill = target.current;
+    if (!enabled || !pill || !supportsGlassRefraction()) return;
+    let lastSize = '';
+    function measure() {
+      const { offsetWidth: width, offsetHeight: height } = pill!;
+      const size = `${width}/${height}`;
+      if (size === lastSize) return;
+      lastSize = size;
+      const image = width && height ? displacementMap(width, height, 8, scale, 0, .35, true) : undefined;
+      setMap(image ? { image, width, height } : undefined);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(pill);
+    measure();
+    return () => { observer.disconnect(); setMap(undefined); };
+  }, [target, enabled]);
+
+  if (!enabled || !map) return;
+  return {
+    css: `url("#${id}")`,
+    filter: <svg className="glass-filter-defs" width="0" height="0" aria-hidden="true" focusable="false">
+      <filter id={id} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+        <feImage href={map.image} x={0} y={0} width={map.width} height={map.height} preserveAspectRatio="none" result="rim" />
+        <feDisplacementMap in="SourceGraphic" in2="rim" scale={scale} xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </svg>,
+  };
 }
 
 export function WebGlassRefraction({ bar, dark }: { bar: RefObject<HTMLDivElement>; dark: boolean }) {
@@ -40,8 +79,7 @@ export function WebGlassRefraction({ bar, dark }: { bar: RefObject<HTMLDivElemen
   useEffect(() => {
     const nav = bar.current;
     const indicator = nav?.querySelector<HTMLElement>('.tab-indicator');
-    if (!nav || !indicator || !/(?:Chrome|Chromium)\//.test(navigator.userAgent)
-      || !CSS.supports('backdrop-filter', 'url("#glass")')) return;
+    if (!nav || !indicator || !supportsGlassRefraction()) return;
 
     let previousSize = '';
     function measure() {

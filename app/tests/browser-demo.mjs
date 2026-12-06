@@ -42,6 +42,52 @@ const surfaceRoutes = {
   '/control': '.sec', '/charging': '.charging-status', '/location': '.location-card',
   '/energy': '.energy-card .card', '/records': '.trip-row', '/mine': '.list-card', '/vehicle-manage': '.vcard:not(.selected)',
 };
+async function verifyPhotoRefraction(selector) {
+ const pill = `document.querySelector(${JSON.stringify(selector)})`;
+ const box = await b.run(`(() => {
+   const button = ${pill};
+   button.scrollIntoView({block:'center', behavior:'instant'});
+   const backdrop = document.createElement('div');
+   backdrop.id = 'refraction-test-map';
+   backdrop.style.cssText = 'position:absolute;inset:0;z-index:1;background:repeating-linear-gradient(#000 0 4px,#fff 4px 8px)';
+   button.closest('.map-card').querySelector('.home-map-link').append(backdrop);
+   const {x,y,width,height} = button.getBoundingClientRect();
+   return {x,y,width,height};
+ })()`);
+ async function capture() {
+   await wait(120);
+   return (await b.send('Page.captureScreenshot', {format:'png', fromSurface:true})).data;
+ }
+ try {
+   const bent = await capture();
+   // Keep the exact same compositing path and disable only displacement.
+   const displacement = `document.querySelector('.home .map-card feDisplacementMap')`;
+   const scale = await b.run(`${displacement}.getAttribute('scale')`);
+   await b.run(`${displacement}.setAttribute('scale','0')`);
+   const flat = await capture();
+   await b.run(`${displacement}.setAttribute('scale',${JSON.stringify(scale)})`);
+   const delta = await b.run(`(async () => {
+     const {x,y,width,height} = ${JSON.stringify(box)};
+     const pixels = async (data, row, rows) => {
+       const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob());
+       const canvas = document.createElement('canvas');
+       canvas.width = 16; canvas.height = rows;
+       const ctx = canvas.getContext('2d');
+       ctx.drawImage(bitmap, Math.round(x + width / 2) - 8, Math.round(y + row), 16, rows, 0, 0, 16, rows);
+       bitmap.close();
+       return ctx.getImageData(0,0,16,rows).data;
+     };
+     const difference = async (row, rows) => {
+       const a = await pixels(${JSON.stringify(bent)}, row, rows), b = await pixels(${JSON.stringify(flat)}, row, rows);
+       return a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
+     };
+     return { rim: await difference(2, 5), center: await difference(height / 2 - 2, 4) };
+   })()`);
+   assert.ok(delta.rim > 4 && delta.center < 2, `Pixels bend at the rim, not the center: ${JSON.stringify(delta)}`);
+ } finally {
+   await b.run(`document.querySelector('#refraction-test-map').remove()`);
+ }
+}
 async function sameSurfaces(expected, selector) {
  const surfaces = await cardSurfaces(selector);
  assert.ok(surfaces.length > 0, selector);
@@ -91,11 +137,12 @@ try{
  for (const [path, selector] of Object.entries(surfaceRoutes)) { await page(path); await sameSurfaces(darkSurface, selector); }
  const controlsSwitch = '[role="switch"][aria-label="液态玻璃控件"]';
  const dockSwitch = '[role="switch"][aria-label="液态玻璃底栏"]';
+ const refractionSwitch = '[role="switch"][aria-label="驻车照片按钮折射"]';
  const checked = selector => b.run(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-checked')`);
  const glassStyles = selector => b.run(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => {
-   const css = getComputedStyle(el), rect = el.getBoundingClientRect();
+   const css = getComputedStyle(el);
    return { face: css.backgroundColor, color: css.color, shadow: css.boxShadow, filter: css.backdropFilter,
-     width: rect.width, height: rect.height };
+     width: el.offsetWidth, height: el.offsetHeight };
  })`);
  const mapEdge = () => b.run(`getComputedStyle(document.querySelector('.home .map-card'), '::after').boxShadow`);
  await page('/mine/experiments');
@@ -116,7 +163,7 @@ try{
    assert.equal(plainButtons.length, 2);
    await page('/mine/experiments'); await b.click(controlsSwitch);
    assert.equal(await checked(dockSwitch), dockDefault, 'The controls switch does not toggle the dock');
-   await b.reload(); await wait(300);
+   await b.reload(); await wait(300); await page('/mine/experiments');
    assert.equal(await checked(controlsSwitch), 'true', 'The experiment survives reload');
    for (const [path, selector] of Object.entries(cards)) {
      await page(path);
@@ -127,6 +174,8 @@ try{
        return surface;
      }), original[path].map(({ shadow, ...surface }) => surface), 'Only the card edge changes');
    }
+   await page('/mine/experiments');
+   if (await checked(refractionSwitch) === 'true') await b.click(refractionSwitch);
    await page('/home');
    assert.notEqual(await mapEdge(), plainEdge);
    assert.deepEqual((await glassStyles(buttons)).map(({ face, shadow, filter, ...surface }, index) => {
@@ -135,6 +184,14 @@ try{
      assert.notEqual(face, plainButtons[index].face);
      return surface;
    }), plainButtons.map(({ face, shadow, filter, ...surface }) => surface));
+   const frosted = await glassStyles(buttons);
+   await page('/mine/experiments'); await b.click(refractionSwitch); await page('/home');
+   const refracted = await glassStyles(buttons);
+   const { filter, ...photo } = refracted[0];
+   assert.match(filter, /url\(.*pill-glass-/);
+   assert.deepEqual({ ...photo, filter: frosted[0].filter }, frosted[0], 'Only the photo button filter changes');
+   assert.deepEqual(refracted[1], frosted[1], 'Horn button keeps the frosted filter');
+   if (theme === '浅色') await verifyPhotoRefraction(buttons);
    await page('/mine/experiments'); await b.click(controlsSwitch);
    await page('/home');
    assert.deepEqual(await glassStyles(buttons), plainButtons, 'Turning off restores the original buttons');

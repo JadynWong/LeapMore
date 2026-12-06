@@ -124,6 +124,7 @@ function Screen() {
   const m = useModelContext();
   const [liquidGlass, setLiquidGlass] = useSetting('experimentalLiquidGlass', false);
   const [glassControls, setGlassControls] = useSetting('experimentalGlassControls', false);
+  const [glassMapRefraction, setGlassMapRefraction] = useSetting('experimentalGlassMapRefraction', true);
   const { lockPending } = useCommands();
   const toast = m.toast || (lockPending ? '车门指令已发送，车辆待确认' : '');
   const location = useLocation();
@@ -205,7 +206,8 @@ function Screen() {
       energyScroll.current = { key: energyKey, top: event.currentTarget.scrollTop };
     } : undefined}>
       <div className={'app-scroll-content' + (atAppearance ? ' appearance-scroll-content' : path === '/climate' ? ' climate-scroll-content' : '')}>
-      {homeKey && !diagnosticViewer && (vehicleView || openedVehicle === homeKey) && <VehicleSurfaces key={homeKey} view={vehicleView} />}
+      {homeKey && !diagnosticViewer && (vehicleView || openedVehicle === homeKey) && <VehicleSurfaces key={homeKey} view={vehicleView}
+        glassMapRefraction={glassControls && glassMapRefraction} />}
       {!m.booted && !authRoutes.includes(path) ? <Routes>
         <Route path="/trips/:id" element={<TripDetail restoringSession />} />
         <Route path="/charges/:id" element={<ChargeDetail restoringSession />} />
@@ -238,7 +240,8 @@ function Screen() {
         <Route path="/ha-mapping" element={<Navigate to="/ha" replace />} />
         <Route path="/mine" element={<Mine showBack={!main} />} />
         <Route path="/mine/experiments" element={<Experiments liquidGlass={liquidGlass} setLiquidGlass={setLiquidGlass}
-          glassControls={glassControls} setGlassControls={setGlassControls} />} />
+          glassControls={glassControls} setGlassControls={setGlassControls}
+          glassMapRefraction={glassMapRefraction} setGlassMapRefraction={setGlassMapRefraction} />} />
         <Route path="/mine/appearance" element={<AppAppearance />} />
         <Route path="/vehicle-manage" element={<VehicleList manage />} />
         <Route path="/operation-pin" element={<OperationPin />} />

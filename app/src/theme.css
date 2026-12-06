@@ -354,6 +354,9 @@ html[data-theme="dark"] [data-glass-controls] {
     -webkit-backdrop-filter: blur(7px) saturate(1.15);
     backdrop-filter: blur(7px) saturate(1.15);
   }
+  [data-glass-controls] .home .map-pills > .map-pill[data-glass-refraction] {
+    backdrop-filter: var(--map-refraction);
+  }
 }
 [data-glass-controls] .home .map-pills > .map-pill:not(:disabled):active {
   background-color: var(--glass-map-pressed);
