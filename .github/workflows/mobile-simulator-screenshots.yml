@@ -1,0 +1,87 @@
+name: Mobile Simulator Screenshots
+
+on:
+  push:
+    branches: [feat/ios-system-tab-prototype]
+    paths:
+      - '.github/workflows/mobile-simulator-screenshots.yml'
+      - 'app/scripts/capture-mobile-simulator.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Build the simulator app
+        run: |
+          npm install --global pnpm@11.29.0
+          pnpm install --frozen-lockfile
+          gem install --user-install xcodeproj --no-document
+          pnpm native:ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ios-simulator" CODE_SIGNING_ALLOWED=NO build
+      - run: bash scripts/capture-mobile-simulator.sh ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-screenshots
+          path: ${{ runner.temp }}/leapmore-screenshots/*.png
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Prepare the Android app
+        run: |
+          npm install --global pnpm@11.29.0
+          pnpm install --frozen-lockfile
+          pnpm native:android
+      - name: Allow hardware-accelerated emulation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          working-directory: app
+          disable-animations: true
+          script: bash scripts/capture-mobile-simulator.sh android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-screenshots
+          path: ${{ runner.temp }}/leapmore-screenshots/*.png
+          if-no-files-found: error
