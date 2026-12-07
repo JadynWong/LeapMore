@@ -155,7 +155,7 @@ export function Home({ active, modelSlot }: { active: boolean; modelSlot: RefObj
             {(point || model.simulated) && <span className="map-pin" aria-hidden="true" style={{ left: 100 * homeMapAnchor.x + '%', top: 100 * homeMapAnchor.y + '%' }}><Icon name="car" size={18} /></span>}
             <span className="map-time">{model.simulated ? '2 分钟前' : v.location?.at ? stamp(v.location.at) : v.location ? '更新时间未知' : '暂无定位'}</span>
           </Link>
-          <div className="map-pills"><button className="map-pill" onClick={() => showPicture(true)}><Icon name="camera" size={13} />驻车照片</button>
+          <div className="map-pills" role="group" aria-label="地图快捷操作"><button className="map-pill" onClick={() => showPicture(true)}><Icon name="camera" size={13} />驻车照片</button>
             {model.cabin.action(120) && <button className="map-pill" disabled={!!c.reason('find')} onClick={c.find}><Icon name="carHorn" size={13} />鸣笛寻车</button>}
           </div></div> :
           <div className="card grant-card"><div className="confirm-ic"><Icon name="locate" /></div><b>车辆定位未授权</b>

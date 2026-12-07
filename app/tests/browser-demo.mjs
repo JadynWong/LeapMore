@@ -97,13 +97,24 @@ try{
    return { face: css.backgroundColor, color: css.color, shadow: css.boxShadow, filter: css.backdropFilter,
      width: el.offsetWidth, height: el.offsetHeight };
  })`);
+ const expectGlass = (styles, depth, filter = 'blur(2px)') => {
+   assert.ok(styles.length, 'Expected at least one glass surface');
+   for (const { face, filter: actualFilter } of styles) {
+     const alpha = face.match(/^(?:rgba\([^,]+,[^,]+,[^,]+,\s*|color\(.*\/\s*)([\d.]+)\)$/)?.[1];
+     assert.ok(alpha && Math.abs(Number(alpha) - depth) < 0.002, `${face} should be ${depth * 100}% opaque glass`);
+     assert.equal(actualFilter, filter);
+   }
+ };
  const mapEdge = () => b.run(`getComputedStyle(document.querySelector('.home .map-card'), '::after').boxShadow`);
  await page('/mine/experiments');
  assert.equal(await checked(controlsSwitch), 'false', 'Glass controls are off by default');
  const dockDefault = await checked(dockSwitch);
  for (const theme of ['深色', '浅色']) {
    await page('/mine/appearance'); await click(theme);
-   const cards = { '/home': '.home .card.climate', '/records': '.period-summary, .trip-row' };
+   const cards = {
+     '/home': '.home .card.climate', '/records': '.period-summary, .trip-row',
+     '/energy': '.energy-card .card', '/mine': '.list-card',
+   };
    const original = {};
    for (const [path, selector] of Object.entries(cards)) {
      await page(path); original[path] = await glassStyles(selector);
@@ -115,6 +126,8 @@ try{
    const plainControls = await glassStyles(homeControls);
    assert.ok(plainControls.length >= 12, 'Includes header, vehicle actions, climate and shortcuts');
    const plainButtons = await glassStyles(buttons);
+   const [plainMap] = await glassStyles('.home-map-link');
+   const [plainMapActions] = await glassStyles('.home .map-pills');
    const plainEdge = await mapEdge();
    assert.equal(plainButtons.length, 2);
    await page('/mine/experiments'); await b.click(controlsSwitch);
@@ -124,30 +137,103 @@ try{
    for (const [path, selector] of Object.entries(cards)) {
      await page(path);
      const enhanced = await glassStyles(selector);
-     assert.deepEqual(enhanced.map(({ shadow, ...surface }, index) => {
+     expectGlass(enhanced, 0.88);
+     assert.deepEqual(enhanced.map(({ shadow, face, filter, ...surface }, index) => {
        assert.match(shadow, /inset/, selector);
        assert.notEqual(shadow, original[path][index].shadow, selector);
        return surface;
-     }), original[path].map(({ shadow, ...surface }) => surface), 'Only the card edge changes');
+     }), original[path].map(({ shadow, face, filter, ...surface }) => surface), 'Glass cards preserve foreground colors and sizing');
    }
    await page('/home');
    assert.notEqual(await mapEdge(), plainEdge);
    const styledControls = await glassStyles(homeControls);
    assert.deepEqual(styledControls.map(({ shadow, face, filter, ...surface }, index) => {
      assert.match(shadow, /inset/);
-     assert.notEqual(face, plainControls[index].face);
+     assert.notEqual(shadow, plainControls[index].shadow);
      return surface;
    }), plainControls.map(({ shadow, face, filter, ...surface }) => surface), 'Home controls keep their sizes and foreground colors');
-   const [mapToolbar] = await glassStyles('.home .map-pills');
-   assert.match(mapToolbar.shadow, /inset/);
-   assert.match(mapToolbar.filter, /blur/);
+   assert.deepEqual((await glassStyles('.home-map-link'))[0], plainMap, 'The map viewport stays unchanged');
+   assert.deepEqual((await glassStyles('.home .map-pills'))[0], plainMapActions, 'The map action group stays in its original layout');
+   expectGlass(await glassStyles('.home .hero-actions .circ'), theme === '深色' ? 0.23 : 0.42);
+   expectGlass(await glassStyles('.home .home-entries .entry'), 0.71);
    const enhancedButtons = await glassStyles(buttons);
-   assert.equal(enhancedButtons[0].width, enhancedButtons[1].width);
-   assert.deepEqual(enhancedButtons.map(({ face, filter, color, height }) => {
-     assert.equal(face, 'rgba(0, 0, 0, 0)');
-     assert.equal(filter, 'none', 'Only the shared toolbar filters the backdrop');
-     return { color, height };
-   }), plainButtons.map(({ color, height }) => ({ color, height })));
+   expectGlass(enhancedButtons, 0.78, 'none');
+   assert.deepEqual(enhancedButtons.map(({ width, height }) => ({ width, height })),
+     plainButtons.map(({ width, height }) => ({ width, height })), 'Map action sizes stay unchanged');
+   for (const [path, selector] of [['/energy', '.appbar-action'], ['/location', '.loc-actions .btn.secondary'], ['/mine/appearance', '.seg > button.on']]) {
+     await page(path);
+     expectGlass(await glassStyles(selector), 0.71);
+   }
+   await page('/records');
+   assert.equal(await b.run(`getComputedStyle(document.querySelector('.records-actions'), '::before').backdropFilter`), 'blur(2px)', 'The records toolbar shares one glass surface');
+   const recordTools = await glassStyles('.records-actions .icon-action');
+   assert.ok(recordTools.length && recordTools.every(({ face, filter }) => face === 'rgba(0, 0, 0, 0)' && filter === 'none'), 'Record icons have no individual treatment');
+   const captureRecords = process.env.LEAPMORE_SCREENSHOT_DIR && theme === '深色';
+   if (captureRecords) await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 920, deviceScaleFactor: 1, mobile: true });
+   const rangeToggle = '.record-range-toggle';
+   for (const [tab, kind] of [[0, '行程'], [1, '充电']]) {
+     await b.click(`#record-tab-${tab}`);
+     assert.equal(await b.run(`document.getElementById('record-tab-${tab}').ariaSelected`), 'true');
+     for (const range of ['本周', '全部', '最近', '本月']) {
+       await b.click(rangeToggle);
+       expectGlass(await glassStyles('.range-menu'), 0.94);
+       assert.deepEqual(await b.run(`Array.from(document.querySelectorAll('.range-menu button'), button => button.textContent)`), ['最近', '本周', '本月', '全部']);
+       if (captureRecords && tab === 0 && range === '全部') {
+         await wait(190);
+         await shot('records-trip-week-range');
+       }
+       await click(range, '.range-menu button');
+       assert.equal(await b.run(`document.querySelector('.record-range-toggle').ariaLabel`), `${kind}时间范围，${range}`);
+       assert.equal(await b.run(`!!document.querySelector('.range-menu')`), false);
+       expectGlass(await glassStyles(range === '最近' ? '.record-panel .trip-info' : '.period-summary'), 0.88);
+       if (range === '全部') {
+         const month = '.record-month > .record-fold-toggle';
+         expectGlass(await glassStyles(month), 0.88);
+         await b.click(month);
+         assert.equal(await b.run(`document.querySelector(${JSON.stringify(month)}).ariaExpanded`), 'true');
+         if (captureRecords && tab === 1) {
+           await b.run('document.activeElement.blur()');
+           await shot('records-charge-all');
+         }
+       }
+     }
+     await b.click(`.record-panel a[href*="/${tab === 0 ? 'trips/demo-trip-0' : 'charges/demo-charge-0'}"]`);
+     await wait(300);
+     expectGlass(await glassStyles('.record-detail .trip-info'), 0.88);
+     expectGlass(await glassStyles('.record-detail .sample-card'), 0.88);
+     if (captureRecords) {
+       if (tab === 0) {
+         await b.click('.trip-metrics-handle');
+         await wait(260);
+       }
+       await shot(tab === 0 ? 'records-trip-detail' : 'records-charge-detail');
+       if (tab === 0) {
+         await b.click('.trip-metrics-handle');
+         await b.click('.trip-metrics-handle');
+       }
+     }
+     await page('/records');
+   }
+   if (captureRecords) await b.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
+   await b.click(rangeToggle);
+   await b.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-contrast', value: 'more'}]});
+   assert.equal(await b.run(`getComputedStyle(document.querySelector('.records-actions'), '::before').backdropFilter`), 'none');
+   assert.equal((await glassStyles('.range-menu'))[0].filter, 'none');
+   await b.click(rangeToggle);
+   await page('/home');
+   for (const { face, filter } of await glassStyles(`${buttons}, .hero-actions .circ, .home .card.climate, .home-entries .entry`)) {
+     assert.doesNotMatch(face, /^rgba\(|\//, 'High contrast uses an opaque surface');
+     assert.equal(filter, 'none');
+   }
+   await b.send('Emulation.setEmulatedMedia', {features: []});
+   if (process.env.LEAPMORE_SCREENSHOT_DIR && theme === '深色') {
+     await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 920, deviceScaleFactor: 1, mobile: true });
+     for (const [path, name] of [['/home', 'home'], ['/records', 'records'], ['/energy', 'energy'], ['/mine', 'mine']]) {
+       await page(path);
+       await shot(`materials-dark-${name}`);
+     }
+     await b.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
+   }
    await page('/mine/experiments'); await b.click(controlsSwitch);
    await page('/home');
    assert.deepEqual(await glassStyles(buttons), plainButtons, 'Turning off restores the original buttons');
