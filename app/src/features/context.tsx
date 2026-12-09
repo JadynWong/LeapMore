@@ -360,8 +360,10 @@ function useModel(widgetControl: boolean) {
     },
     refetchInterval: query => {
       if (query.state.error instanceof CloudSessionExpired) return false;
-      const liveMap = route.pathname === '/home' || route.pathname === '/location' || recordTab === 'trips';
-      return recordCloud || vehiclePolling.limited() || liveMap && query.state.data?.isDriving ? vehiclePolling.delay() : 30_000;
+      const liveMap = route.pathname === '/location' || recordTab === 'trips';
+      if (recordCloud || vehiclePolling.limited() || liveMap && query.state.data?.isDriving) return vehiclePolling.delay();
+      const liveModel = route.pathname === '/home' || route.pathname === '/appearance';
+      return liveModel ? Math.min(30_000, vehiclePolling.delay()) : 30_000;
     },
   });
   useEffect(() => {
@@ -535,6 +537,8 @@ function useModel(widgetControl: boolean) {
     locked: simulated ? true : liveState?.locked ?? null,
     sentry: liveState?.sentry ?? null,
     trunkOpen: liveState?.trunkOpen ?? null,
+    doorsOpen: liveState?.doorsOpen,
+    hoodOpen: liveState?.hoodOpen ?? null,
     windowOpen: liveState?.windowOpen ?? null,
     windowPercent: liveState?.windowPercent,
     sunshadeOpen: liveState?.sunshadeOpen ?? null,

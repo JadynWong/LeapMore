@@ -282,9 +282,10 @@ function OrbitSurface({ home, send }: { home: boolean; send: (message: OrbitMess
     }} />;
 }
 
-export function VehicleModel({ visual, home = false, editingWrap = false, onStatus }: {
-  visual: ReturnType<typeof useVehicleVisual>; home?: boolean; editingWrap?: boolean; onStatus?: (status: ModelStatus) => void;
+export function VehicleModel({ visual, home = false, editingWrap = false, live = false, onStatus }: {
+  visual: ReturnType<typeof useVehicleVisual>; home?: boolean; editingWrap?: boolean; live?: boolean; onStatus?: (status: ModelStatus) => void;
 }) {
+  const { current, simulated, scenario } = useModelContext();
   const frame = useRef<HTMLIFrameElement>(null);
   const [phase, setPhase] = useState<'loading' | 'full' | 'unavailable'>('loading');
   const { scene: background, colorScheme, paintOverride, quality, wrap, cloud, visible } = visual;
@@ -314,16 +315,50 @@ export function VehicleModel({ visual, home = false, editingWrap = false, onStat
   const surface = home ? 'home' : editingWrap ? 'wrap' : 'appearance';
   const latestSurface = useRef(surface);
   latestSurface.current = surface;
+  const { doorsOpen, hoodOpen, trunkOpen, windowOpen, windowPercent, speedKmh, driving, reportedAt, at } = current;
+  const observedAt = reportedAt ?? at;
+  const motionUntil = simulated ? Infinity : (observedAt ?? 0) + 90_000;
+  const pose = useMemo(() => {
+    if (!live) return null;
+    const windowRatio = (index: number) => {
+      const value = windowPercent?.[index];
+      return windowOpen === false ? 0 : value == null ? null : value / 100;
+    };
+    const speed = home && driving === true && scenario === 'normal' && speedKmh !== null && Number.isFinite(speedKmh)
+      ? Math.max(0, Math.min(200, speedKmh)) : 0;
+    return { t: 'vehicle', doorLf: doorsOpen?.lf, doorRf: doorsOpen?.rf, doorLr: doorsOpen?.lr, doorRr: doorsOpen?.rr,
+      hood: hoodOpen, trunk: trunkOpen, lf: windowRatio(0), rf: windowRatio(1), lr: windowRatio(2), rr: windowRatio(3), speed, motionUntil };
+  }, [live, doorsOpen, hoodOpen, trunkOpen, windowOpen, windowPercent, home, driving, scenario, speedKmh, motionUntil]);
+  const latestPose = useRef(pose);
+  latestPose.current = pose;
+  const sendPose = useCallback(() => {
+    const state = latestPose.current;
+    if (!state || !latestVisibility.current) return;
+    const { motionUntil, ...parts } = state;
+    const remaining = motionUntil - Date.now();
+    const speed = remaining > 0 && (remaining <= 150_000 || motionUntil === Infinity) ? parts.speed : 0;
+    frame.current?.contentWindow?.postMessage({ ...parts, speed }, isolated ? '*' : location.origin);
+  }, [isolated]);
   const sendPresentation = useCallback(() => {
     const target = frame.current?.contentWindow;
     const origin = isolated ? '*' : location.origin;
     if (target && latestVisibility.current) {
       const floor = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
       target.postMessage({ t: 'surface', view: latestSurface.current }, origin);
+      sendPose();
       target.postMessage({ ...latestAppearance.current, floor }, origin);
     }
     target?.postMessage({ t: 'visibility', visible: latestVisibility.current }, origin);
-  }, [isolated]);
+  }, [isolated, sendPose]);
+  useEffect(() => {
+    if (!viewer || !visible || !pose) return;
+    sendPose();
+    const remaining = pose.motionUntil - Date.now();
+    if (pose.speed > 0 && remaining > 0 && remaining <= 150_000) {
+      const timeout = setTimeout(sendPose, remaining);
+      return () => clearTimeout(timeout);
+    }
+  }, [viewer, visible, pose, sendPose]);
   const sendOrbit = useCallback((message: OrbitMessage) => {
     frame.current?.contentWindow?.postMessage(message, isolated ? '*' : location.origin);
   }, [isolated]);

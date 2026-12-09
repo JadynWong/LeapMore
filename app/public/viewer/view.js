@@ -1,5 +1,5 @@
 // 包装页只调用查看器能力，模型与查看器文件保持原样。版本与 car3d.py 同步。
-const WRAPPER_VERSION = 33;
+const WRAPPER_VERSION = 34;
 const q = new URLSearchParams(window.viewerParams||location.search);
 const year = q.get("year");
 let homeView = q.has('home');
@@ -713,19 +713,26 @@ window.addEventListener('resize',()=>{
   });
 });
 if(typeof IntersectionObserver==='function')new IntersectionObserver(entries=>{inView=entries.some(e=>e.isIntersecting);syncMotion()}).observe(document.documentElement);
+const partMethods=[
+  ['doorLf','handleLFDoor',true],['doorRf','handleRFDoor',true],['doorLr','handleLRDoor',true],['doorRr','handleRRDoor',true],
+  ['hood','handleBonnet',true],['trunk','handleTrunk',true],
+  ['lf','handleDoorLFWindow',false],['rf','handleDoorRFWindow',false],['lr','handleDoorLRWindow',false],['rr','handleDoorRRWindow',false],
+];
 function applyPose(){
   const car=window.car,v=window.viewer;
-  if(!full||!car||!v?.controls)return false;
-  if(poseCar!==car){poseCar=car;appliedPose={}}
+  if(!full||!car||!v?.controls||!canDraw())return false;
+  if(poseCar!==car){poseCar=car;appliedPose={};motionSpeed=-1}
   const enabled=v.controls.enabled;v.controls.enabled=false;let changed=false;
+  const immediate=!released||!!reduced?.matches;
   try{
-    for(const [key,method] of [["lf","handleDoorLFWindow"],["rf","handleDoorRFWindow"],["lr","handleDoorLRWindow"],["rr","handleDoorRRWindow"],["trunk","handleTrunk"]]){
-      const val=pose[key];
-      if(typeof val!=="number"||!Number.isFinite(val)||val<0||val>1||appliedPose[key]===val||typeof car[method]!=="function")continue;
-      // 暂停自动转向；初次直接定态，后续只做部件动画。
-      car[method](key==="trunk"?val===1:val,!released);appliedPose[key]=val;changed=true;
+    for(const [key,method,binary] of partMethods){
+      const raw=pose[key];
+      const val=binary&&(raw===0||raw===1)?raw===1:raw;
+      if((binary?typeof val!=='boolean':!Number.isFinite(val)||val<0||val>1)||appliedPose[key]===val||typeof car[method]!=='function')continue;
+      // Unknown readings leave the last known pose alone, rather than inventing a closed part.
+      try{car[method](val,immediate);appliedPose[key]=val;changed=true}catch{}
     }
-    if(changed){car.update?.();v.setFPS?.(30,released?4600:120,"ha-state");redraw()}
+    if(changed){car.update?.();v.setFPS?.(30,immediate?120:4600,'ha-state');redraw()}
     return true;
   }finally{v.controls.enabled=enabled;if(released){setTireView(pose.tires===1);syncMotion();}}
 }
@@ -753,6 +760,7 @@ function updateVisibility(){
     applyQuality();
     scheduleSurface();
     if(appearance&&appearance!==appliedAppearance)void applyAppearance(appearance);
+    applyPose();
     redraw();
   }
   syncMotion();
@@ -779,7 +787,7 @@ window.onFullCarLoaded=()=>{
   // C01 loads its trim table after starting the full-model worker.
   if(c01Compat&&!first)return;
   if(released)void applyAppearance(appearance,true).then(async()=>{
-    await nextFrame();redraw();post({t:"ready",full:true,ms:performance.now()-started});
+    applyPose();await nextFrame();redraw();post({t:"ready",full:true,ms:performance.now()-started});
   });else void reveal();
 };
 window.addEventListener("message",ev=>{

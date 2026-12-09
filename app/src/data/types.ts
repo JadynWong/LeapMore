@@ -50,6 +50,8 @@ export interface CarState {
   locked: boolean | null;
   sentry?: boolean | null;
   trunkOpen: boolean | null;
+  doorsOpen?: { lf: boolean | null; rf: boolean | null; lr: boolean | null; rr: boolean | null };
+  hoodOpen?: boolean | null;
   windowOpen: boolean | null;
   windowPercent?: (number | null)[];
   sunshadeOpen: boolean | null;

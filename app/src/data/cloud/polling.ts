@@ -49,7 +49,8 @@ export async function readDuringVehicleStateRecovery<T>(signal: AbortSignal, rem
   }
 }
 
-type VehicleSignal = Pick<CarState, 'reportedAt' | 'recordingFallbackAt' | 'isDriving' | 'parked' | 'speedKmh' | 'locked' | 'ready' | 'gear' | 'charging'>;
+type VehicleSignal = Pick<CarState, 'reportedAt' | 'recordingFallbackAt' | 'isDriving' | 'parked' | 'speedKmh' |
+  'locked' | 'ready' | 'gear' | 'charging' | 'doorsOpen' | 'hoodOpen'> & { trunkOpen?: CarState['trunkOpen'] };
 
 export const recordingTime = (state?: Pick<CarState, 'reportedAt' | 'recordingFallbackAt'>) =>
   state?.reportedAt ?? state?.recordingFallbackAt;
@@ -78,6 +79,7 @@ export class VehiclePolling {
     const driving = state.isDriving === true || (state.speedKmh ?? 0) > 0;
     const charging = state.charging === 'charging';
     const launchHint = !driving && (state.locked === false || state.ready === true ||
+      state.trunkOpen === true || state.hoodOpen === true || Object.values(state.doorsOpen ?? {}).includes(true) ||
       state.gear != null && state.gear !== 0 && state.gear !== 2);
     if (launchHint && !this.launchHint) this.launchUntil = now + launchWindow;
     if (this.driving && state.parked) this.shortStopUntil = now + shortStopWindow;

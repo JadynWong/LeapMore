@@ -481,7 +481,6 @@ export function mapState(vehicleId: string, vin: string, payload: Record<string,
   const charging = !isDriving && (connection === 1 || parked && connection === null && connected && chargePower !== null && chargePower > 0 && chargePower <= 400)
     ? 'charging' as const
     : (!isDriving && connected ? connection === 2 ? 'done' as const : 'plugged' as const : 'unplugged' as const);
-  const trunk = rawNum(raw, '1281');
   const sunshade = rawNum(raw, '1724');
   const latitude = rawNum(raw, '3') ?? rawNum(raw, '3725') ?? rawNum(raw, '2190');
   const longitude = rawNum(raw, '2') ?? rawNum(raw, '3724') ?? rawNum(raw, '2191');
@@ -499,7 +498,11 @@ export function mapState(vehicleId: string, vin: string, payload: Record<string,
     fuelRangeKm: ranges.fuel,
     sentry: binarySignal(raw['3636']),
     locked: binarySignal(raw['1298']),
-    trunkOpen: trunk == null ? null : trunk === 1,
+    trunkOpen: binarySignal(raw['1281']),
+    // Physical latch signals are independent of the door lock and window status.
+    doorsOpen: { lf: binarySignal(raw['1277']), rf: binarySignal(raw['1278']),
+      lr: binarySignal(raw['1279']), rr: binarySignal(raw['1280']) },
+    hoodOpen: binarySignal(raw['1282']) ?? binarySignal(raw['1276']),
     windowOpen: windows.includes(true) ? true : windows.every(open => open === false) ? false : null,
     windowPercent,
     sunshadeOpen: sunshade === null || sunshade < 0 || sunshade > 100 ? null : sunshade > 0,

@@ -67,6 +67,16 @@ test('Vehicle reports drive the HA polling tiers and rate-limit cooldown', () =>
   assert.equal(policy.delay(start + 1_520_000), 60_000);
 });
 
+test('a physical opening boosts foreground polling independently of the door lock', () => {
+  const policy = new VehiclePolling();
+  const parked = { isDriving: false, parked: true, locked: true, charging: 'unplugged' } as const;
+  policy.observe({ ...parked, doorsOpen: { lf: null, rf: false, lr: false, rr: null }, reportedAt: start }, start);
+  assert.equal(policy.delay(start), 60_000);
+  policy.observe({ ...parked, hoodOpen: true, reportedAt: start + 1000 }, start + 1000);
+  assert.equal(policy.delay(start + 1000), 6_000);
+  assert.equal(policy.delay(start + 601_000), 60_000);
+});
+
 test('vehicle state retry is bounded and respects auth and rate-limit failures', () => {
   const offline = new TypeError('Failed to fetch');
   assert.equal(retryVehicleStateRead(0, offline, false), true);

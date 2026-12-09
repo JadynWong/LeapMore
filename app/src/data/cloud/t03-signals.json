@@ -30,9 +30,15 @@
     "1298": [
       "driverDoorLockStatus"
     ],
+    "1277": ["lbcmDriverDoorStatus"],
+    "1278": ["rbcmDriverDoorStatus"],
+    "1279": ["lbcmLeftRearDoorStatus"],
+    "1280": ["rbcmRightRearDoorStatus"],
     "1281": [
       "bbcmBackDoorStatus"
     ],
+    "1282": ["hoodStatus"],
+    "1276": ["fbcmHoodStatus"],
     "2646": [
       "leftFrontTirePressure"
     ],
@@ -116,7 +122,7 @@
   },
   "boolean": [
     "1298",
-    "1281",
+    "1276", "1277", "1278", "1279", "1280", "1281", "1282",
     "1693",
     "1694",
     "1695",

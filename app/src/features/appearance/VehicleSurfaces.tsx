@@ -41,7 +41,7 @@ export function VehicleSurfaces({ view }: { view: 'home' | 'appearance' | null }
       <AppearancePage active={view === 'appearance'} show={panel} setShow={setPanel} visual={visual} setPaused={setPaused} modelStatus={status} modelSlot={appearanceSlot} focusFace={focusFace} />
     </div>
     <div className="vehicle-scene" ref={scene}>
-      <VehicleModel visual={visual} home={atHome} editingWrap={view === 'appearance' && panel === 'wrap'} onStatus={setStatus} />
+      <VehicleModel visual={visual} home={atHome} editingWrap={view === 'appearance' && panel === 'wrap'} live onStatus={setStatus} />
     </div>
   </div>;
 }

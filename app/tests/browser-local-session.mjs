@@ -47,6 +47,7 @@ const chargeCycleOnly = process.argv.includes('--charge-cycle-only');
 const widgetDirectOnly = process.argv.includes('--widget-direct-only');
 const amapWeatherOnly = process.argv.includes('--amap-weather-only');
 const appearanceOnly = process.argv.includes('--vehicle-appearance-only');
+const liveModelOnly = process.argv.includes('--live-model-only');
 const energyRecoveryOnly = process.argv.includes('--energy-recovery-only');
 const t03ControlOnly = process.argv.includes('--t03-control-only');
 const b01ControlOnly = process.argv.includes('--b01-control-only');
@@ -97,6 +98,10 @@ let rejectSession = false;
 let openings = { 1298: 0, 1281: 1, 1693: 2, 1694: 0, 1695: 0, 1696: 0, 1724: 100 };
 if (b01ControlOnly) openings[1298] = 1;
 if (windowControlOnly) openings[1693] = 0;
+if (liveModelOnly) {
+  reportedAt = Date.now();
+  recordSignals = { 1277: 1, 1278: 0, 1279: 0, 1280: 0, 1282: 1, 644: 25, 1319: 0 };
+}
 const upgradeReadIdentities = [];
 let reloginWithMixedBase64 = false;
 const secondPreheat = { set_id: 'another-plan', on: '0', start_time: '2026-11-27 09:00:00', days: [], preserved: true };
@@ -111,6 +116,14 @@ const expectedPin = token => {
 async function open() {
   const tab = await browser('about:blank');
   await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: 'delete AbortSignal.prototype.throwIfAborted; delete AbortSignal.timeout;' });
+  if (liveModelOnly) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (window === top) {
+    window.poseEvents = [];
+    addEventListener('message', event => {
+      if (event.data?.t === 'fixture-pose' && event.origin === 'null' && event.source === document.querySelector('.vehicle-scene iframe')?.contentWindow) {
+        window.poseEvents.push([event.data.method, ...event.data.args]);
+      }
+    });
+  }` });
   tab.on('Fetch.requestPaused', ({ request, requestId }) => {
     const url = new URL(request.url), path = url.pathname;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key.toLowerCase(), value]));
@@ -392,7 +405,8 @@ async function open() {
       assert.equal(url.searchParams.has('year'), false);
       if (appearanceOnly) replyDelay = 250;
       if (appearanceOnly && appearanceFixture !== 'signature-recovery') assert.equal(headers.userid, 'fixture-account');
-      if (appearanceOnly && appearanceFixture !== '2d') {
+      if (liveModelOnly) data = appearanceManifest;
+      else if (appearanceOnly && appearanceFixture !== '2d') {
         if (appearanceFixture === 'signature-recovery') {
           appearanceManifestIdentities.push(headers.userid);
           if (headers.userid === 'fixture-account') code = 302010205;
@@ -406,6 +420,11 @@ async function open() {
         ? { modelParam: {}, h5Key: '', srcKey: '' } : { modelType: 2, modelVersion: '1.0', srcKey: '2d-only', imageUrl: ownerPicture };
     }
     else if (path.endsWith('/carpicture/key')) { legacyPictureReads++; data = { picUrl: legacyPicture }; }
+    else if (path.endsWith('/carpicture/key/package') && liveModelOnly) {
+      binary = makeZip(url.searchParams.get('key') === 'viewer'
+        ? { 'index.js': readFileSync(new URL('./model-pose-fixture.js', import.meta.url)) }
+        : { 'C10_2026/fixture_full_car.fbx': new Uint8Array([1]) });
+    }
     else if (path.endsWith('/carpicture/key/package') && appearanceOnly) {
       const key = url.searchParams.get('key');
       appearanceDownloads.push(key);
@@ -471,12 +490,14 @@ sessionTests: try {
   await tab.navigate((upgradeOnly ? new URL('v019/index.html', base).href : base) + '#/login');
   await tab.run(`import('/src/data/cloud/cloud3d.ts').then(module => module.dropCloud3D('fixture-car'))`);
   await until(tab, '!!document.querySelector(\'[aria-label="同意条款"]\')');
-  await click(tab, '故障诊断与导出');
-  await click(tab, '检测网络与车辆');
-  await text(tab, /跳过 · 未使用零跑账号登录/);
-  if (upgradeOnly) await text(tab, /LeapMore 0\.1\.9/);
-  assert.deepEqual(requests, { sms: 0, signIn: 0, exchange: 0 });
-  await tab.run('location.hash="/login"');
+  if (!liveModelOnly) {
+    await click(tab, '故障诊断与导出');
+    await click(tab, '检测网络与车辆');
+    await text(tab, /跳过 · 未使用零跑账号登录/);
+    if (upgradeOnly) await text(tab, /LeapMore 0\.1\.9/);
+    assert.deepEqual(requests, { sms: 0, signIn: 0, exchange: 0 });
+    await tab.run('location.hash="/login"');
+  }
   await until(tab, `!!document.querySelector('[aria-label="同意条款"]')`);
   await tab.click('[aria-label="同意条款"]');
   await fill(tab, '手机号', '13800001234');
@@ -493,6 +514,46 @@ sessionTests: try {
     signatureRejections = 0;
   }
   await click(tab, '进入车辆');
+  if (liveModelOnly) {
+    await text(tab, /73%|选择电池容量/);
+    if (await tab.run('!!document.querySelector(".vehicle-energy-sheet")')) await click(tab, '稍后设置');
+    await until(tab, '!!document.querySelector(".home-model[data-model-status=full]")');
+    const expectPose = (method, value, immediate) => until(tab, `(() => {
+      const event = window.poseEvents.findLast(event => event[0] === ${JSON.stringify(method)});
+      return event?.[1] === ${JSON.stringify(value)} ${immediate === undefined ? '' : `&& event[2] === ${immediate}`};
+    })()`);
+    await expectPose('handleLFDoor', true, true);
+    await expectPose('handleRFDoor', false, true);
+    await expectPose('handleBonnet', true, true);
+    await expectPose('handleTrunk', true, true);
+    await expectPose('handleDoorLFWindow', .25, true);
+
+    gear = 3;
+    reportedAt = Date.now();
+    recordSignals = { 1277: 7, 1278: 1, 1279: 1, 1280: 1, 1276: 0, 1281: 0, 644: 50, 1319: 50 };
+    // Wait for the existing foreground poll; do not click refresh or reload the iframe.
+    await expectPose('handleRFDoor', true, false);
+    await expectPose('handleLRDoor', true, false);
+    await expectPose('handleRRDoor', true, false);
+    await expectPose('handleBonnet', false, false);
+    await expectPose('handleTrunk', false, false);
+    await expectPose('handleDoorLFWindow', .5, false);
+    await expectPose('handleVehicleMove', 3);
+    assert.deepEqual(await tab.run('poseEvents.filter(event => event[0] === "handleLFDoor")'), [['handleLFDoor', true, true]]);
+    await tab.run('location.hash="/appearance"');
+    await expectPose('handleVehicleMove', 0);
+    await tab.run('location.hash="/home"');
+    await expectPose('handleVehicleMove', 3);
+    gear = 0;
+    reportedAt = Date.now();
+    recordSignals = { 1277: 0, 1319: 0 };
+    await expectPose('handleLFDoor', false, false);
+    await expectPose('handleVehicleMove', 0);
+    assert.deepEqual(remoteWrites, []);
+    assert.deepEqual(tab.errors, []);
+    console.log('云车况自动更新四门、前盖、尾门和车窗；未知值保留姿态，行驶动画仅在首页随车速运行。');
+    break sessionTests;
+  }
   if (t03ControlOnly || b01ControlOnly || windowControlOnly) {
     const battery = t03ControlOnly ? /61%/ : new RegExp(soc + '%');
     await text(tab, new RegExp(battery.source + '|选择电池容量'));
